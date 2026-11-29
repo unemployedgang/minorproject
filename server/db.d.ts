@@ -1,3 +1,10 @@
+import type {
+  IntegrityEventMetadata,
+  IntegrityEventRecord,
+  IntegrityEventType,
+  RoomIntegritySummary,
+} from "@/types/integrity";
+
 export interface RoomRow {
   id: string;
   password_hash: string;
@@ -52,4 +59,15 @@ export function logExecution(params: {
   timeSec: string | null;
   memoryKb: number | null;
 }): void;
+export function logIntegrityEvent(params: {
+  roomId: string;
+  participantId: string;
+  participantName: string;
+  eventType: IntegrityEventType;
+  metadata?: IntegrityEventMetadata;
+  createdAt?: number;
+}): IntegrityEventRecord;
+export function getIntegrityEvents(roomId: string): IntegrityEventRecord[];
+export function getIntegritySummary(roomId: string): RoomIntegritySummary;
+export const VALID_INTEGRITY_EVENT_TYPES: Set<string>;
 export function cleanupExpiredRooms(): string[];

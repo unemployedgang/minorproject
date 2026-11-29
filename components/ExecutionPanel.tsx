@@ -8,6 +8,7 @@ interface ExecutionPanelProps {
   result: ExecutionResult | null;
   isRunning: boolean;
   runningBy: string | null;
+  allowClipboard?: boolean;
   onClearOutput: () => void;
 }
 
@@ -40,6 +41,7 @@ export default function ExecutionPanel({
   result,
   isRunning,
   runningBy,
+  allowClipboard = false,
   onClearOutput,
 }: ExecutionPanelProps) {
   const statusVariant = getStatusVariant(result, isRunning);
@@ -76,20 +78,28 @@ export default function ExecutionPanel({
           value={stdin}
           onChange={(event) => onStdinChange(event.target.value)}
           onPaste={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
           }}
           onCopy={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
           }}
           onCut={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
           }}
           onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
           }}
           placeholder="Enter stdin test input here (synced with peer)…"
           spellCheck={false}
@@ -136,16 +146,22 @@ export default function ExecutionPanel({
         <div
           className="io-terminal-body"
           onCopy={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
           }}
           onCut={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
           }}
           onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
           }}
         >
           {!result && !isRunning && (

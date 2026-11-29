@@ -15,6 +15,7 @@ interface RoomAuthResponse {
   roomId?: string;
   participantId?: string;
   name?: string;
+  role?: "interviewer" | "interviewee";
   token?: string;
   expiresAt?: number;
   error?: string;
@@ -67,6 +68,7 @@ export default function Home() {
         token: data.token,
         participantId: data.participantId,
         name: data.name || participantName,
+        role: data.role === "interviewer" ? "interviewer" : "interviewer",
         expiresAt: data.expiresAt,
       });
       router.push(`/room/${encodeURIComponent(data.roomId)}`);
@@ -118,6 +120,7 @@ export default function Home() {
         token: data.token,
         participantId: data.participantId,
         name: data.name || participantName,
+        role: data.role === "interviewer" ? "interviewer" : "interviewee",
         expiresAt: data.expiresAt,
       });
       router.push(`/room/${encodeURIComponent(roomId)}`);

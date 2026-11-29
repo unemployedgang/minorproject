@@ -18,8 +18,19 @@ import {
   saveStoredRoomAuth,
   type StoredRoomAuth,
 } from "@/lib/room-auth-storage";
+import {
+  acquireSystemKeyboardLock,
+  releaseSystemKeyboardLock,
+  type KeyboardLockState,
+} from "@/lib/keyboard-lock";
+import { useEventLogger } from "@/lib/event-logger";
 import { YjsSocketProvider } from "@/lib/yjs-socket-provider";
 import type { ExecutionResult } from "@/types/execution";
+import type {
+  IntegrityEventRecord,
+  ParticipantRole,
+  RoomIntegritySummary,
+} from "@/types/integrity";
 import type {
   ClientToServerEvents,
   JoinResponse,
@@ -87,6 +98,40 @@ function applyTextDiff(ytext: Y.Text, nextValue: string) {
   if (insertText.length > 0) ytext.insert(start, insertText);
 }
 
+function formatEventLabel(event: IntegrityEventRecord): string {
+  switch (event.eventType) {
+    case "alt_tab": {
+      const reason = event.metadata?.reason;
+      return reason ? `Alt+Tab / Focus loss (${reason})` : "Alt+Tab / Focus loss";
+    }
+    case "fullscreen_exit":
+      return "Exited fullscreen";
+    case "fullscreen_enter":
+      return "Entered fullscreen";
+    case "fullscreen_exit_duration": {
+      const ms = typeof event.metadata?.durationMs === "number" ? event.metadata.durationMs : 0;
+      const secs = Math.max(0, Math.round(ms / 1000));
+      return `Time outside fullscreen (+${secs}s)`;
+    }
+    case "copy_paste": {
+      const action = event.metadata?.action || "clipboard";
+      const source = event.metadata?.source;
+      const len =
+        typeof event.metadata?.textLength === "number"
+          ? event.metadata.textLength
+          : typeof event.metadata?.text === "string"
+            ? event.metadata.text.length
+            : null;
+      const lenSuffix = len !== null ? ` · ${len} chars` : "";
+      return source
+        ? `${String(action).toUpperCase()} (${source}${lenSuffix})`
+        : `${String(action).toUpperCase()} event${lenSuffix}`;
+    }
+    default:
+      return event.eventType;
+  }
+}
+
 function formatRemainingTime(expiresAt: number | null): string | null {
   if (!expiresAt) return null;
   const diffMs = Math.max(0, expiresAt - Date.now());
@@ -123,13 +168,18 @@ export default function RoomPage() {
   const [endingSession, setEndingSession] = useState(false);
   const [isFullscreenActive, setIsFullscreenActive] = useState(false);
   const [showFullscreenOverlay, setShowFullscreenOverlay] = useState(false);
+  const [showFocusLossOverlay, setShowFocusLossOverlay] = useState(false);
+  const [keyboardLockState, setKeyboardLockState] =
+    useState<KeyboardLockState>("inactive");
   const [enablingMedia, setEnablingMedia] = useState(false);
   const [currentVolume, setCurrentVolume] = useState(0);
   const [peakVolume, setPeakVolume] = useState(0);
   const [micCheckPassed, setMicCheckPassed] = useState(false);
   const [sessionIdCopied, setSessionIdCopied] = useState(false);
-  const isFullscreenActiveRef = useRef(false);
-  isFullscreenActiveRef.current = isFullscreenActive;
+  const [finalSummary, setFinalSummary] = useState<RoomIntegritySummary | null>(null);
+  const [showEventTimeline, setShowEventTimeline] = useState(false);
+  const isRequestingKeyboardLockRef = useRef(false);
+  const isLoggerSuspendedRef = useRef(false);
 
   const [yjsSession, setYjsSession] = useState<{
     doc: Y.Doc;
@@ -150,9 +200,62 @@ export default function RoomPage() {
   const peerStreams = useRef(new Map<string, MediaStream>());
   const pendingCandidates = useRef(new Map<string, RTCIceCandidateInit[]>());
   const hasTerminatedRef = useRef(false);
-  const nativeWriteTextRef = useRef<((text: string) => Promise<void>) | null>(null);
+  isLoggerSuspendedRef.current =
+    hasTerminatedRef.current || isRequestingKeyboardLockRef.current;
 
   const name = roomAuth?.name || "Guest";
+  const role: ParticipantRole = roomAuth?.role ?? "interviewee";
+  const isInterviewer = role === "interviewer";
+  const isInterviewerRef = useRef(isInterviewer);
+  isInterviewerRef.current = isInterviewer;
+  const editorSelectionGetterRef = useRef<(() => string) | null>(null);
+
+  const {
+    observedTotals,
+    roomSummary,
+    recentEvents,
+    isIntervieweeOutsideFullscreen,
+    flushPendingDuration,
+    refreshSummary,
+    applyServerUpdate,
+    copyWithNativeClipboard,
+    reportClipboardAttempt,
+  } = useEventLogger({
+    enabled: authPhase === "authorized" && isFullscreenActive,
+    role,
+    roomId,
+    token: roomAuth?.token ?? null,
+    socketRef,
+    isSuspendedRef: isLoggerSuspendedRef,
+    getEditorSelectionText: () => editorSelectionGetterRef.current?.() ?? "",
+    onAltTab: () => {
+      setShowFocusLossOverlay(true);
+      setNotice("Alt+Tab and switching windows/tabs are disabled.");
+    },
+    onFullscreenExit: () => {
+      releaseSystemKeyboardLock();
+      setKeyboardLockState("inactive");
+      setShowFullscreenOverlay(true);
+      setNotice("Fullscreen exited. Re-enter fullscreen to continue.");
+    },
+    onFullscreenEnter: () => {
+      setShowFullscreenOverlay(false);
+    },
+    onCopyPasteAttempt: (action) => {
+      setNotice(
+        `Clipboard action (${action}) is strictly prohibited during this session.`,
+      );
+    },
+  });
+
+  const applyServerUpdateRef = useRef(applyServerUpdate);
+  applyServerUpdateRef.current = applyServerUpdate;
+  const refreshSummaryRef = useRef(refreshSummary);
+  refreshSummaryRef.current = refreshSummary;
+  const flushPendingDurationRef = useRef(flushPendingDuration);
+  flushPendingDurationRef.current = flushPendingDuration;
+  const roomSummaryRef = useRef(roomSummary);
+  roomSummaryRef.current = roomSummary;
 
   const teardownYjs = useCallback(() => {
     yjsProviderRef.current?.destroy();
@@ -418,6 +521,7 @@ export default function RoomPage() {
             }
             setStatus("Connected");
             setError("");
+            void refreshSummaryRef.current();
 
             teardownYjs();
             const doc = new Y.Doc();
@@ -509,8 +613,15 @@ export default function RoomPage() {
         );
       });
 
-      socket.on("room:ended", ({ reason, byName }) => {
+      socket.on("room:ended", async ({ reason, byName }) => {
         if (disposed) return;
+        await flushPendingDurationRef.current(true);
+        if (isInterviewerRef.current) {
+          const latestSummary = (await refreshSummaryRef.current()) ?? roomSummaryRef.current;
+          if (latestSummary) setFinalSummary(latestSummary);
+        }
+        releaseSystemKeyboardLock();
+        setKeyboardLockState("inactive");
         clearStoredRoomAuth(roomId);
         teardownYjs();
         closePeers();
@@ -545,6 +656,10 @@ export default function RoomPage() {
         setIsRunning(false);
         setRunningBy(null);
         setExecutionResult(result);
+      });
+
+      socket.on("integrity:update", ({ summary }) => {
+        applyServerUpdateRef.current(summary);
       });
 
       socket.on("connect_error", (connErr) => {
@@ -612,10 +727,55 @@ export default function RoomPage() {
     return () => clearInterval(interval);
   }, [localStream]);
 
+  const enterFullscreenAndLockKeyboard = useCallback(async () => {
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void>;
+    };
+    const alreadyFullscreen = Boolean(
+      document.fullscreenElement ||
+        (document as unknown as { webkitFullscreenElement?: Element })
+          .webkitFullscreenElement,
+    );
+
+    if (!alreadyFullscreen) {
+      if (docEl.requestFullscreen) {
+        await docEl.requestFullscreen();
+      } else if (docEl.webkitRequestFullscreen) {
+        await docEl.webkitRequestFullscreen();
+      }
+    }
+
+    isRequestingKeyboardLockRef.current = true;
+    try {
+      const lockState = await acquireSystemKeyboardLock();
+      setKeyboardLockState(lockState);
+      if (lockState === "denied") {
+        setNotice(
+          "Keyboard lock permission was declined. Allow keyboard lock for OS-level Alt+Tab blocking; window-switch detection remains active.",
+        );
+      } else if (lockState === "unsupported") {
+        setNotice(
+          "This browser does not support the Keyboard Lock API (use Chrome or Edge to intercept OS-level Alt+Tab). Window-switch detection is active.",
+        );
+      }
+      return lockState;
+    } finally {
+      setTimeout(() => {
+        isRequestingKeyboardLockRef.current = false;
+      }, 150);
+    }
+  }, []);
+
   // Handler to close session automatically when exiting fullscreen
   const terminateSessionDueToFullscreenExit = useCallback(async () => {
     if (hasTerminatedRef.current) return;
     hasTerminatedRef.current = true;
+
+    await flushPendingDurationRef.current(true);
+    if (isInterviewerRef.current) {
+      const latestSummary = (await refreshSummaryRef.current()) ?? roomSummaryRef.current;
+      if (latestSummary) setFinalSummary(latestSummary);
+    }
 
     const codeSnapshot = yjsDocRef.current?.getText("code").toString() ?? "";
     const activeLanguage =
@@ -637,6 +797,8 @@ export default function RoomPage() {
       // Ignore network errors on emergency exit
     }
 
+    releaseSystemKeyboardLock();
+    setKeyboardLockState("inactive");
     socketRef.current?.emit("room:end");
     clearStoredRoomAuth(roomId);
     teardownYjs();
@@ -651,47 +813,16 @@ export default function RoomPage() {
     setAuthPhase("ended");
   }, [closePeers, language, roomId, roomAuth, stopMedia, teardownYjs]);
 
-  // Fullscreen change listener: prompts re-entry in testing mode instead of terminating session
-  useEffect(() => {
-    if (authPhase !== "authorized" || !isFullscreenActive) return;
-
-    const handleFullscreenChange = () => {
-      const isFullscreenNow = Boolean(
-        document.fullscreenElement ||
-          (document as unknown as { webkitFullscreenElement?: Element })
-            .webkitFullscreenElement,
-      );
-
-      if (!isFullscreenNow && isFullscreenActiveRef.current && !hasTerminatedRef.current) {
-        // Testing mode: Prompt user to enter fullscreen again instead of ending the session
-        setShowFullscreenOverlay(true);
-      } else if (isFullscreenNow) {
-        setShowFullscreenOverlay(false);
-      }
-    };
-
-    document.addEventListener("fullscreenchange", handleFullscreenChange);
-    document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
-
-    return () => {
-      document.removeEventListener("fullscreenchange", handleFullscreenChange);
-      document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
-    };
-  }, [authPhase, isFullscreenActive]);
-
   async function reenterFullscreen() {
     try {
-      const docEl = document.documentElement as HTMLElement & {
-        webkitRequestFullscreen?: () => Promise<void>;
-      };
-      if (docEl.requestFullscreen) {
-        await docEl.requestFullscreen();
-      } else if (docEl.webkitRequestFullscreen) {
-        await docEl.webkitRequestFullscreen();
-      }
+      window.focus();
+      await enterFullscreenAndLockKeyboard();
       setShowFullscreenOverlay(false);
+      setShowFocusLossOverlay(false);
+      setError("");
     } catch (err) {
       console.warn("Fullscreen re-entry failed:", err);
+      setError("Could not re-enter fullscreen. Click the button again to continue.");
     }
   }
 
@@ -771,92 +902,6 @@ export default function RoomPage() {
     };
   }, [authPhase, isFullscreenActive, localStream]);
 
-  // Strictly disallow clipboard actions, copy/pasting, and opening clipboard
-  useEffect(() => {
-    if (authPhase !== "authorized" || !isFullscreenActive) return;
-
-    // Neutralize navigator.clipboard so opening or writing to clipboard is rejected
-    try {
-      const existingClipboard = navigator.clipboard as
-        | (Clipboard & { __locked?: boolean })
-        | undefined;
-      if (
-        existingClipboard &&
-        !existingClipboard.__locked &&
-        typeof existingClipboard.writeText === "function"
-      ) {
-        nativeWriteTextRef.current = existingClipboard.writeText.bind(existingClipboard);
-      }
-
-      const rejectClipboard = () =>
-        Promise.reject(
-          new DOMException(
-            "Clipboard access is strictly prohibited in this session.",
-            "NotAllowedError",
-          ),
-        );
-      Object.defineProperty(navigator, "clipboard", {
-        value: {
-          __locked: true,
-          read: rejectClipboard,
-          readText: rejectClipboard,
-          write: rejectClipboard,
-          writeText: rejectClipboard,
-        },
-        configurable: true,
-        writable: false,
-      });
-    } catch {
-      // Browser may seal navigator.clipboard in some contexts
-    }
-
-    const handleBlockedClipboard = (event: Event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      setNotice("Clipboard actions (copy, cut, paste) are strictly prohibited.");
-    };
-
-    const handleContextMenu = (event: MouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const isCtrlOrMeta = event.ctrlKey || event.metaKey;
-      const key = event.key.toLowerCase();
-
-      // Intercept Ctrl/Cmd + C, V, X, Insert, Win+V, Shift+Insert, Shift+Delete
-      if (
-        (isCtrlOrMeta && (key === "c" || key === "v" || key === "x" || key === "insert")) ||
-        (event.shiftKey && (key === "insert" || key === "delete"))
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        setNotice("Copying and pasting are strictly disabled.");
-      }
-    };
-
-    window.addEventListener("copy", handleBlockedClipboard, true);
-    window.addEventListener("cut", handleBlockedClipboard, true);
-    window.addEventListener("paste", handleBlockedClipboard, true);
-    window.addEventListener("beforecopy", handleBlockedClipboard, true);
-    window.addEventListener("beforecut", handleBlockedClipboard, true);
-    window.addEventListener("beforepaste", handleBlockedClipboard, true);
-    window.addEventListener("contextmenu", handleContextMenu, true);
-    window.addEventListener("keydown", handleKeyDown, true);
-
-    return () => {
-      window.removeEventListener("copy", handleBlockedClipboard, true);
-      window.removeEventListener("cut", handleBlockedClipboard, true);
-      window.removeEventListener("paste", handleBlockedClipboard, true);
-      window.removeEventListener("beforecopy", handleBlockedClipboard, true);
-      window.removeEventListener("beforecut", handleBlockedClipboard, true);
-      window.removeEventListener("beforepaste", handleBlockedClipboard, true);
-      window.removeEventListener("contextmenu", handleContextMenu, true);
-      window.removeEventListener("keydown", handleKeyDown, true);
-    };
-  }, [authPhase, isFullscreenActive]);
-
   async function startSessionWithMediaAndFullscreen() {
     if (enablingMedia) return;
     setEnablingMedia(true);
@@ -911,19 +956,25 @@ export default function RoomPage() {
       return;
     }
 
-    // Now that camera and mic are permitted and voice check passed, enter fullscreen
-    try {
-      const docEl = document.documentElement as HTMLElement & {
-        webkitRequestFullscreen?: () => Promise<void>;
-      };
-      if (docEl.requestFullscreen) {
-        await docEl.requestFullscreen();
-      } else if (docEl.webkitRequestFullscreen) {
-        await docEl.webkitRequestFullscreen();
-      }
+    // For interviewer: enter the room directly without forcing fullscreen/keyboard lock.
+    // For interviewee: enforce strict fullscreen & system keyboard lock.
+    if (isInterviewer) {
       hasTerminatedRef.current = false;
+      setShowFocusLossOverlay(false);
+      setIsFullscreenActive(true);
+      setEnablingMedia(false);
+      return;
+    }
+
+    // Now that camera and mic are permitted and voice check passed, enter fullscreen & lock system keys
+    try {
+      await enterFullscreenAndLockKeyboard();
+      hasTerminatedRef.current = false;
+      setShowFocusLossOverlay(false);
       setIsFullscreenActive(true);
     } catch {
+      releaseSystemKeyboardLock();
+      setKeyboardLockState("inactive");
       setGateError(
         "Fullscreen access was blocked or denied. Strict fullscreen mode is mandatory to enter the interview.",
       );
@@ -961,6 +1012,7 @@ export default function RoomPage() {
         token?: string;
         participantId?: string;
         name?: string;
+        role?: ParticipantRole;
         expiresAt?: number;
         error?: string;
       };
@@ -975,6 +1027,7 @@ export default function RoomPage() {
         token: data.token,
         participantId: data.participantId,
         name: data.name || trimmedName,
+        role: data.role === "interviewer" ? "interviewer" : "interviewee",
         expiresAt: data.expiresAt,
       };
       saveStoredRoomAuth(authPayload);
@@ -1105,6 +1158,13 @@ export default function RoomPage() {
     if (!roomAuth || endingSession) return;
     hasTerminatedRef.current = true;
     setEndingSession(true);
+
+    await flushPendingDurationRef.current(true);
+    if (isInterviewerRef.current) {
+      const latestSummary = (await refreshSummaryRef.current()) ?? roomSummaryRef.current;
+      if (latestSummary) setFinalSummary(latestSummary);
+    }
+
     const codeSnapshot = yjsDocRef.current?.getText("code").toString() ?? "";
     const activeLanguage =
       (yjsDocRef.current?.getMap<string | boolean>("roomState").get("language") as string) ||
@@ -1123,6 +1183,8 @@ export default function RoomPage() {
       // Socket room:end also persists & closes
     }
 
+    releaseSystemKeyboardLock();
+    setKeyboardLockState("inactive");
     socketRef.current?.emit("room:end");
     clearStoredRoomAuth(roomId);
     teardownYjs();
@@ -1141,39 +1203,26 @@ export default function RoomPage() {
 
   // Temporary testing helper to copy session/room ID despite clipboard lock
   async function copySessionId() {
-    try {
-      const currentClipboard = navigator.clipboard as
-        | (Clipboard & { __locked?: boolean })
-        | undefined;
-      const writeFn =
-        nativeWriteTextRef.current ||
-        (currentClipboard &&
-        !currentClipboard.__locked &&
-        typeof currentClipboard.writeText === "function"
-          ? currentClipboard.writeText.bind(currentClipboard)
-          : null);
-
-      if (!writeFn) {
-        setError(`Could not access clipboard. Session ID: ${roomId}`);
-        return;
-      }
-
-      await writeFn(roomId);
-      setSessionIdCopied(true);
-      setNotice(`Session ID copied: ${roomId}`);
-      setTimeout(() => {
-        setSessionIdCopied(false);
-        setNotice((current) =>
-          current === `Session ID copied: ${roomId}` ? "" : current,
-        );
-      }, 2500);
-    } catch {
-      setError(`Could not copy automatically. Session ID: ${roomId}`);
+    const ok = await copyWithNativeClipboard(roomId);
+    if (!ok) {
+      setError(`Could not access clipboard. Session ID: ${roomId}`);
+      return;
     }
+    setSessionIdCopied(true);
+    setNotice(`Session ID copied: ${roomId}`);
+    setTimeout(() => {
+      setSessionIdCopied(false);
+      setNotice((current) =>
+        current === `Session ID copied: ${roomId}` ? "" : current,
+      );
+    }, 2500);
   }
 
   function leaveRoom() {
     hasTerminatedRef.current = true;
+    void flushPendingDurationRef.current(true);
+    releaseSystemKeyboardLock();
+    setKeyboardLockState("inactive");
     teardownYjs();
     closePeers();
     stopMedia();
@@ -1197,12 +1246,108 @@ export default function RoomPage() {
   }
 
   if (authPhase === "unavailable" || authPhase === "ended") {
+    const summaryToShow = isInterviewer ? (finalSummary ?? roomSummary) : null;
+    const endedClipboardEvents = summaryToShow
+      ? summaryToShow.events
+          .filter((ev) => ev.eventType === "copy_paste")
+          .slice()
+          .reverse()
+      : [];
     return (
       <main className="landing">
-        <section className="panel">
+        <section className="panel" style={{ maxWidth: summaryToShow ? "640px" : undefined }}>
           <p className="eyebrow">INTERVIEW ROOM</p>
           <h1>{authPhase === "ended" ? "Session ended" : "Room unavailable"}</h1>
           <p className="muted">{endedMessage || "This room is no longer active."}</p>
+
+          {authPhase === "ended" && isInterviewer && summaryToShow && (
+            <div className="integrity-summary-card" style={{ marginTop: "16px" }}>
+              <div className="integrity-card-header">
+                <span>Session Event Log Summary</span>
+                <span className="muted" style={{ fontSize: "11px" }}>
+                  {summaryToShow.events.length} events
+                </span>
+              </div>
+              <div className="integrity-metrics-grid">
+                <div className="integrity-metric-item">
+                  <span className="integrity-metric-label">Alt+Tab / Focus</span>
+                  <strong className="integrity-metric-value">
+                    {summaryToShow.totals.altTabCount}
+                  </strong>
+                </div>
+                <div className="integrity-metric-item">
+                  <span className="integrity-metric-label">Fullscreen Exits</span>
+                  <strong className="integrity-metric-value">
+                    {summaryToShow.totals.fullscreenExitCount}
+                  </strong>
+                </div>
+                <div className="integrity-metric-item">
+                  <span className="integrity-metric-label">Outside Fullscreen</span>
+                  <strong className="integrity-metric-value">
+                    {summaryToShow.totals.fullscreenExitSeconds}s
+                  </strong>
+                </div>
+                <div className="integrity-metric-item">
+                  <span className="integrity-metric-label">Copy / Paste</span>
+                  <strong className="integrity-metric-value">
+                    {summaryToShow.totals.copyPasteCount}
+                  </strong>
+                </div>
+              </div>
+
+              {summaryToShow.byParticipant.length > 0 && (
+                <div className="integrity-participant-list">
+                  {summaryToShow.byParticipant.map((p) => (
+                    <div key={p.participantId} className="integrity-participant-row">
+                      <span>{p.participantName}</span>
+                      <span className="muted">
+                        Alt+Tab {p.altTabCount} · FS Exits {p.fullscreenExitCount} (
+                        {p.fullscreenExitSeconds}s) · Copy/Paste {p.copyPasteCount}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {endedClipboardEvents.length > 0 && (
+                <div className="integrity-clipboard-list">
+                  <div className="integrity-clipboard-heading">
+                    Captured Copy / Cut / Paste Content
+                  </div>
+                  {endedClipboardEvents.map((ev) => {
+                    const text =
+                      typeof ev.metadata?.text === "string" ? ev.metadata.text : "";
+                    const action = String(ev.metadata?.action || "clipboard").toUpperCase();
+                    const textLen =
+                      typeof ev.metadata?.textLength === "number"
+                        ? ev.metadata.textLength
+                        : text.length;
+                    return (
+                      <div key={ev.id} className="integrity-clipboard-entry">
+                        <div className="integrity-clipboard-meta">
+                          <span>
+                            <strong>{ev.participantName}</strong> · {action} ({textLen}{" "}
+                            chars{ev.metadata?.truncated ? ", truncated" : ""})
+                          </span>
+                          <span className="integrity-timeline-time">
+                            {new Date(ev.createdAt).toLocaleTimeString([], {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              second: "2-digit",
+                            })}
+                          </span>
+                        </div>
+                        <pre className="integrity-clipboard-pre">
+                          {text || "(empty / no text payload)"}
+                        </pre>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
             className="primary-button"
@@ -1376,18 +1521,37 @@ export default function RoomPage() {
           )}
 
           <div className="fullscreen-warning-box">
-            <p><strong>Testing Mode Rules:</strong></p>
-            <ul>
-              <li>
-                <strong>Camera & Mic Locked:</strong> Your camera and microphone will remain active continuously. There is no option to mute or disable them.
-              </li>
-              <li>
-                <strong>Testing Fullscreen:</strong> Exiting fullscreen will prompt you to re-enter fullscreen instead of ending the session.
-              </li>
-              <li>
-                <strong>No Clipboard:</strong> Copying, cutting, pasting, and opening the clipboard are completely prohibited.
-              </li>
-            </ul>
+            {isInterviewer ? (
+              <>
+                <p><strong>Interviewer Mode:</strong></p>
+                <ul>
+                  <li>
+                    <strong>Host Controls:</strong> Fullscreen, clipboard, and tab-switch restrictions are not enforced on your side.
+                  </li>
+                  <li>
+                    <strong>Live Activity Monitoring:</strong> You will see real-time interviewee event logs (Alt+Tab, fullscreen exits, time outside fullscreen, and copy/paste attempts) inside the room sidebar.
+                  </li>
+                </ul>
+              </>
+            ) : (
+              <>
+                <p><strong>Session Rules:</strong></p>
+                <ul>
+                  <li>
+                    <strong>Camera &amp; Mic Locked:</strong> Your camera and microphone will remain active continuously. There is no option to mute or disable them.
+                  </li>
+                  <li>
+                    <strong>Strict Fullscreen:</strong> Exiting fullscreen will prompt you to re-enter fullscreen to continue.
+                  </li>
+                  <li>
+                    <strong>No Clipboard:</strong> Copying, cutting, pasting, and opening the clipboard are completely prohibited.
+                  </li>
+                  <li>
+                    <strong>No Alt+Tab / Window Switching:</strong> System keyboard lock (in Chrome/Edge) intercepts Alt+Tab, and switching away from this window pauses the session.
+                  </li>
+                </ul>
+              </>
+            )}
           </div>
 
           {gateError && (
@@ -1409,6 +1573,8 @@ export default function RoomPage() {
               ? "1. Enable Camera & Mic"
               : !micCheckPassed
               ? `Speak into mic (Peak: ${peakVolume}% / >${MIC_VOLUME_THRESHOLD}%)`
+              : isInterviewer
+              ? "2. Enter Interview Room"
               : "2. Enter Fullscreen & Begin Session"}
           </button>
         </section>
@@ -1434,8 +1600,21 @@ export default function RoomPage() {
           <span className={`status-pill ${status === "Connected" ? "connected" : ""}`}>
             {status}
           </span>
-          <span className="integrity-active-pill" title="Strict Fullscreen, Locked Media & Anti-Clipboard Enforced">
-            🔒 Strict Integrity Active
+          <span
+            className="integrity-active-pill"
+            title={
+              isInterviewer
+                ? "Interviewer Host: Viewing live interviewee activity logs"
+                : keyboardLockState === "locked"
+                  ? "Strict Fullscreen, Locked Media, Anti-Clipboard & OS-level Alt+Tab Keyboard Lock Enforced"
+                  : "Strict Fullscreen, Locked Media, Anti-Clipboard & Window-Switch Guard Enforced"
+            }
+          >
+            {isInterviewer
+              ? "👁️ Interviewer (Host)"
+              : keyboardLockState === "locked"
+                ? "🔒 Strict Integrity + Alt+Tab Lock"
+                : "🔒 Strict Integrity (Switch Guard)"}
           </span>
           <button
             type="button"
@@ -1481,6 +1660,13 @@ export default function RoomPage() {
             language={language}
             localName={name}
             isRunning={isRunning}
+            allowClipboard={isInterviewer}
+            onBlockedClipboardAttempt={(action, text) =>
+              reportClipboardAttempt(action, text, "monaco")
+            }
+            onRegisterSelectionGetter={(getter) => {
+              editorSelectionGetterRef.current = getter;
+            }}
             onLanguageChange={handleLanguageChange}
             onRunCode={() => void handleRunCode()}
           />
@@ -1490,6 +1676,7 @@ export default function RoomPage() {
             result={executionResult}
             isRunning={isRunning}
             runningBy={runningBy}
+            allowClipboard={isInterviewer}
             onClearOutput={() => setExecutionResult(null)}
           />
         </div>
@@ -1514,25 +1701,168 @@ export default function RoomPage() {
           </div>
 
           <footer className="sidebar-controls">
+            {isInterviewer && (() => {
+              const latestClipboardEvent = recentEvents.find(
+                (ev) => ev.eventType === "copy_paste",
+              );
+              const latestClipText =
+                typeof latestClipboardEvent?.metadata?.text === "string"
+                  ? latestClipboardEvent.metadata.text
+                  : "";
+              const latestClipAction = String(
+                latestClipboardEvent?.metadata?.action || "clipboard",
+              ).toUpperCase();
+              const latestClipLen =
+                typeof latestClipboardEvent?.metadata?.textLength === "number"
+                  ? latestClipboardEvent.metadata.textLength
+                  : latestClipText.length;
+
+              return (
+                <div className="integrity-summary-card">
+                  <div className="integrity-card-header">
+                    <span>Interviewee Event Log</span>
+                    <button
+                      type="button"
+                      className="integrity-toggle-btn"
+                      onClick={() => setShowEventTimeline((v) => !v)}
+                    >
+                      {showEventTimeline
+                        ? "Hide Log"
+                        : `Log (${roomSummary?.events.length ?? 0})`}
+                    </button>
+                  </div>
+                  {isIntervieweeOutsideFullscreen && (
+                    <p className="error-message" style={{ margin: 0, fontSize: "11px" }}>
+                      Interviewee is currently outside fullscreen
+                    </p>
+                  )}
+                  <div className="integrity-metrics-grid">
+                    <div className="integrity-metric-item">
+                      <span className="integrity-metric-label">Alt+Tab</span>
+                      <strong className="integrity-metric-value">
+                        {observedTotals.altTabCount}
+                      </strong>
+                    </div>
+                    <div className="integrity-metric-item">
+                      <span className="integrity-metric-label">FS Exits</span>
+                      <strong className="integrity-metric-value">
+                        {observedTotals.fullscreenExitCount}
+                      </strong>
+                    </div>
+                    <div className="integrity-metric-item">
+                      <span className="integrity-metric-label">Outside FS</span>
+                      <strong className="integrity-metric-value">
+                        {observedTotals.fullscreenExitSeconds}s
+                      </strong>
+                    </div>
+                    <div className="integrity-metric-item">
+                      <span className="integrity-metric-label">Copy / Paste</span>
+                      <strong className="integrity-metric-value">
+                        {observedTotals.copyPasteCount}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {latestClipboardEvent && (
+                    <div className="integrity-clipboard-entry">
+                      <div className="integrity-clipboard-meta">
+                        <span>
+                          Latest {latestClipAction} ({latestClipLen} chars
+                          {latestClipboardEvent.metadata?.truncated
+                            ? ", truncated"
+                            : ""}
+                          )
+                        </span>
+                        <span className="integrity-timeline-time">
+                          {new Date(
+                            latestClipboardEvent.createdAt,
+                          ).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            second: "2-digit",
+                          })}
+                        </span>
+                      </div>
+                      <pre className="integrity-clipboard-pre">
+                        {latestClipText || "(empty / no text payload)"}
+                      </pre>
+                    </div>
+                  )}
+
+                  {showEventTimeline && (
+                    <div className="integrity-timeline">
+                      {recentEvents.length === 0 ? (
+                        <p className="muted" style={{ fontSize: "11px", margin: 0 }}>
+                          No interviewee events logged yet.
+                        </p>
+                      ) : (
+                        recentEvents.slice(0, 12).map((ev) => {
+                          const clipText =
+                            ev.eventType === "copy_paste" &&
+                            typeof ev.metadata?.text === "string"
+                              ? ev.metadata.text
+                              : "";
+                          return (
+                            <div key={ev.id} className="integrity-timeline-item">
+                              <div className="integrity-timeline-row">
+                                <span className="integrity-timeline-label">
+                                  <strong>{ev.participantName}:</strong>{" "}
+                                  {formatEventLabel(ev)}
+                                </span>
+                                <span className="integrity-timeline-time">
+                                  {new Date(ev.createdAt).toLocaleTimeString([], {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                    second: "2-digit",
+                                  })}
+                                </span>
+                              </div>
+                              {clipText && (
+                                <pre className="integrity-clipboard-pre compact">
+                                  {clipText}
+                                </pre>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             <div
               className="media-enforced-indicator"
               title="Camera and microphone are strictly enforced for interview integrity and cannot be disabled"
             >
               <span className="media-status-dot" />
-              <span>Camera & Mic Active (Locked)</span>
+              <span>Camera &amp; Mic Active (Locked)</span>
             </div>
           </footer>
         </aside>
       </div>
 
-      {showFullscreenOverlay && (
+      {!isInterviewer && (showFullscreenOverlay || showFocusLossOverlay) && (
         <div className="fullscreen-overlay-backdrop">
           <div className="panel fullscreen-overlay-card">
-            <p className="eyebrow" style={{ color: "#f59e0b" }}>TESTING MODE: FULLSCREEN PAUSED</p>
-            <h2 style={{ margin: "10px 0 8px", fontSize: "22px" }}>Fullscreen Exited</h2>
+            <p
+              className="eyebrow"
+              style={{ color: showFocusLossOverlay ? "#ef4444" : "#f59e0b" }}
+            >
+              {showFocusLossOverlay
+                ? "WINDOW / TAB SWITCH BLOCKED"
+                : "FULLSCREEN REQUIRED"}
+            </p>
+            <h2 style={{ margin: "10px 0 8px", fontSize: "22px" }}>
+              {showFocusLossOverlay
+                ? "Focus Left Interview Window"
+                : "Fullscreen Exited"}
+            </h2>
             <p className="muted" style={{ fontSize: "14px", lineHeight: "1.5" }}>
-              You have exited fullscreen mode. For testing purposes, your session has not been closed.
-              Please re-enter fullscreen to continue your interview.
+              {showFocusLossOverlay
+                ? "Alt+Tab and switching to other tabs or applications are not allowed during the interview. Return to fullscreen to continue."
+                : "You have exited fullscreen mode. Please re-enter fullscreen to continue your interview."}
             </p>
             <button
               type="button"
@@ -1540,7 +1870,9 @@ export default function RoomPage() {
               style={{ width: "100%", marginTop: "18px" }}
               onClick={() => void reenterFullscreen()}
             >
-              Re-enter Fullscreen & Continue
+              {showFocusLossOverlay
+                ? "Return to Fullscreen & Lock Keyboard"
+                : "Re-enter Fullscreen & Continue"}
             </button>
           </div>
         </div>

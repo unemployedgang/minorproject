@@ -146,6 +146,7 @@ export async function POST(request: Request) {
     roomId,
     participantId,
     name: participantName,
+    role: "interviewee",
     expiresAt: room.expires_at,
   });
 
@@ -154,6 +155,7 @@ export async function POST(request: Request) {
     roomId,
     participantId,
     name: participantName,
+    role: "interviewee",
     token,
     expiresAt: room.expires_at,
   });

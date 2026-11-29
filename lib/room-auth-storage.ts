@@ -1,8 +1,11 @@
+import type { ParticipantRole } from "@/types/integrity";
+
 export interface StoredRoomAuth {
   roomId: string;
   token: string;
   participantId: string;
   name: string;
+  role: ParticipantRole;
   expiresAt: number;
 }
 
@@ -32,6 +35,7 @@ export function getStoredRoomAuth(roomId: string): StoredRoomAuth | null {
       token: parsed.token,
       participantId: parsed.participantId,
       name: parsed.name,
+      role: parsed.role === "interviewer" ? "interviewer" : "interviewee",
       expiresAt: parsed.expiresAt,
     };
   } catch {

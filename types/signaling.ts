@@ -1,4 +1,9 @@
 import type { ExecutionResult } from "./execution";
+import type {
+  IntegrityEventPayload,
+  IntegrityEventRecord,
+  RoomIntegritySummary,
+} from "./integrity";
 
 export type Participant = {
   id: string;
@@ -31,6 +36,7 @@ export interface ClientToServerEvents {
   "yjs:awareness": (payload: ArrayBuffer | Uint8Array) => void;
   "code:running": (payload: { language: string }) => void;
   "code:result": (result: ExecutionResult) => void;
+  "integrity:event": (payload: IntegrityEventPayload) => void;
 }
 
 export interface ServerToClientEvents {
@@ -46,4 +52,8 @@ export interface ServerToClientEvents {
   "yjs:awareness": (payload: ArrayBuffer | Uint8Array) => void;
   "code:running": (payload: { byName: string; language: string }) => void;
   "code:result": (result: ExecutionResult) => void;
+  "integrity:update": (payload: {
+    event: IntegrityEventRecord;
+    summary: RoomIntegritySummary;
+  }) => void;
 }
