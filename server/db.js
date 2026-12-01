@@ -1,6 +1,8 @@
 const { DatabaseSync } = require("node:sqlite");
 const { getDataDir, getReportRetentionMs } = require("./env");
 
+const REVIEW_FOLLOW_UP_MS = 60_000;
+
 let dbInstance = null;
 
 function getDb() {
@@ -54,6 +56,30 @@ function getDb() {
       metadata TEXT NOT NULL DEFAULT '{}',
       created_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS report_activity (
+      id INTEGER PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+      participant_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('window', 'edit', 'run')),
+      created_at INTEGER NOT NULL,
+      event_id INTEGER REFERENCES integrity_events(id) ON DELETE CASCADE,
+      line_ranges TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_report_activity_room ON report_activity(room_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_report_activity_windows
+      ON report_activity(room_id, participant_id, created_at) WHERE kind = 'window';
+
+    CREATE TRIGGER IF NOT EXISTS create_report_activity_window
+    AFTER INSERT ON integrity_events
+    WHEN NEW.event_type = 'alt_tab'
+      OR (NEW.event_type = 'focus_state' AND json_extract(NEW.metadata, '$.state') = 'away')
+      OR (NEW.event_type = 'copy_paste' AND json_extract(NEW.metadata, '$.action') = 'paste')
+    BEGIN
+      INSERT INTO report_activity (room_id, participant_id, kind, created_at, event_id)
+      VALUES (NEW.room_id, NEW.participant_id, 'window', CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER), NEW.id);
+    END;
 
     CREATE TABLE IF NOT EXISTS rate_limits (
       key TEXT PRIMARY KEY,
@@ -190,6 +216,7 @@ function logExecution({
 
 const VALID_INTEGRITY_EVENT_TYPES = new Set([
   "alt_tab",
+  "focus_state",
   "fullscreen_exit",
   "fullscreen_enter",
   "fullscreen_exit_duration",
@@ -291,6 +318,29 @@ function getIntegrityEvents(roomId) {
       createdAt: Number(row.created_at),
     };
   });
+}
+
+function hasReportActivityWindow(roomId, participantId, timestamp) {
+  return Boolean(getDb().prepare(
+    `SELECT 1 FROM report_activity
+     WHERE room_id = ? AND participant_id = ? AND kind = 'window'
+       AND created_at BETWEEN ? AND ? LIMIT 1`,
+  ).get(roomId, participantId, timestamp - REVIEW_FOLLOW_UP_MS, timestamp));
+}
+
+function saveReportActivity(roomId, participantId, kind, timestamp, lineRanges) {
+  getDb().prepare(
+    `INSERT INTO report_activity (room_id, participant_id, kind, created_at, line_ranges)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(roomId, participantId, kind, timestamp, lineRanges ? JSON.stringify(lineRanges) : null);
+}
+
+function getReportActivity(roomId) {
+  return getDb().prepare(
+    `SELECT id, participant_id AS participantId, kind, created_at AS timestamp,
+       event_id AS eventId, line_ranges AS lineRanges
+     FROM report_activity WHERE room_id = ? ORDER BY created_at, id`,
+  ).all(roomId);
 }
 
 function createEmptyCounters() {
@@ -420,6 +470,10 @@ module.exports = {
   logIntegrityEvent,
   getIntegrityEvents,
   getIntegritySummary,
+  REVIEW_FOLLOW_UP_MS,
+  hasReportActivityWindow,
+  saveReportActivity,
+  getReportActivity,
   VALID_INTEGRITY_EVENT_TYPES,
   cleanupExpiredRooms,
 };

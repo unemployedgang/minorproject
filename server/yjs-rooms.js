@@ -3,7 +3,7 @@ const syncProtocol = require("y-protocols/sync");
 const awarenessProtocol = require("y-protocols/awareness");
 const encoding = require("lib0/encoding");
 const decoding = require("lib0/decoding");
-const { getRoomById, saveRoomYjsState } = require("./db");
+const { getRoomById, hasReportActivityWindow, saveReportActivity, saveRoomYjsState } = require("./db");
 
 const rooms = new Map();
 
@@ -142,6 +142,53 @@ function syncSocketOnJoin(roomId, socket, io) {
   return room;
 }
 
+function getChangedLineRanges(previousCode, delta) {
+  const ranges = [];
+  let offset = 0;
+  let line = 1;
+  let startLine = 1;
+  let removedLines = 0;
+  let insertedLines = 0;
+  let changed = false;
+
+  function advance(length) {
+    const end = offset + length;
+    let next = previousCode.indexOf("\n", offset);
+    let count = 0;
+    while (next !== -1 && next < end) {
+      count++;
+      next = previousCode.indexOf("\n", next + 1);
+    }
+    offset = end;
+    line += count;
+    return count;
+  }
+
+  function finishChange() {
+    if (!changed) return;
+    ranges.push([startLine, startLine + Math.max(removedLines, insertedLines)]);
+    removedLines = 0;
+    insertedLines = 0;
+    changed = false;
+  }
+
+  for (const operation of delta) {
+    if (operation.retain !== undefined) {
+      finishChange();
+      advance(operation.retain);
+    } else if (operation.delete !== undefined || typeof operation.insert === "string") {
+      if (!changed) startLine = line;
+      changed = true;
+      if (operation.delete !== undefined) removedLines += advance(operation.delete);
+      if (typeof operation.insert === "string") {
+        for (const char of operation.insert) if (char === "\n") insertedLines++;
+      }
+    }
+  }
+  finishChange();
+  return ranges;
+}
+
 function handleSyncMessage(roomId, socket, payload, io) {
   const bytes = toUint8Array(payload);
   if (!bytes || bytes.byteLength === 0) return;
@@ -149,7 +196,36 @@ function handleSyncMessage(roomId, socket, payload, io) {
   const room = getOrCreateRoom(roomId, io);
   const decoder = decoding.createDecoder(bytes);
   const encoder = encoding.createEncoder();
-  syncProtocol.readSyncMessage(decoder, encoder, room.doc, socket.id);
+  const auth = socket.data.auth;
+  const timestamp = Date.now();
+  let trackActivity = false;
+  if (auth?.role === "interviewee" && decoding.peekVarUint(decoder) === syncProtocol.messageYjsUpdate) {
+    try {
+      trackActivity = hasReportActivityWindow(roomId, auth.participantId, timestamp);
+    } catch (error) {
+      console.error("Could not check the report activity window:", error);
+    }
+  }
+
+  const code = trackActivity ? room.doc.getText("code") : null;
+  const previousCode = code?.toString() ?? "";
+  const observeEdit = (event, transaction) => {
+    // Initialization and language template replacements update roomState in the same transaction.
+    if (transaction.changed.has(room.doc.getMap("roomState"))) return;
+    try {
+      const ranges = getChangedLineRanges(previousCode, event.delta);
+      if (ranges.length) saveReportActivity(roomId, auth.participantId, "edit", timestamp, ranges);
+    } catch (error) {
+      console.error("Could not save report edit activity:", error);
+    }
+  };
+
+  code?.observe(observeEdit);
+  try {
+    syncProtocol.readSyncMessage(decoder, encoder, room.doc, socket.id);
+  } finally {
+    code?.unobserve(observeEdit);
+  }
 
   if (encoding.length(encoder) > 0) {
     socket.emit("yjs:sync", encoding.toUint8Array(encoder));

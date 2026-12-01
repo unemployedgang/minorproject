@@ -5,6 +5,7 @@ import Editor, { loader } from "@monaco-editor/react";
 import type * as MonacoNS from "monaco-editor";
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
+import type { RoomClipboardTarget } from "@/lib/event-logger";
 import { getLanguageConfig, SUPPORTED_LANGUAGES } from "@/lib/languages";
 import { type MonacoApi, YMonacoBinding } from "@/lib/y-monaco-binding";
 
@@ -40,11 +41,7 @@ interface CollaborativeEditorProps {
   localName: string;
   isRunning: boolean;
   allowClipboard?: boolean;
-  onBlockedClipboardAttempt?: (
-    action: "copy" | "cut" | "paste",
-    text: string,
-  ) => void;
-  onRegisterSelectionGetter?: (getter: (() => string) | null) => void;
+  onRegisterClipboardTarget?: (getTarget: (() => RoomClipboardTarget | null) | null) => void;
   onLanguageChange: (languageId: string) => void;
   onRunCode: () => void;
 }
@@ -60,8 +57,7 @@ export default function CollaborativeEditor({
   localName,
   isRunning,
   allowClipboard = false,
-  onBlockedClipboardAttempt,
-  onRegisterSelectionGetter,
+  onRegisterClipboardTarget,
   onLanguageChange,
   onRunCode,
 }: CollaborativeEditorProps) {
@@ -69,14 +65,12 @@ export default function CollaborativeEditor({
   const monacoApiRef = useRef<MonacoApi | null>(null);
   const bindingRef = useRef<YMonacoBinding | null>(null);
   const onRunRef = useRef(onRunCode);
-  const onBlockedClipboardRef = useRef(onBlockedClipboardAttempt);
-  const onRegisterSelectionGetterRef = useRef(onRegisterSelectionGetter);
+  const onRegisterClipboardTargetRef = useRef(onRegisterClipboardTarget);
   const [editorReady, setEditorReady] = useState(false);
   const [remoteCursors, setRemoteCursors] = useState<RemoteCursorInfo[]>([]);
 
   onRunRef.current = onRunCode;
-  onBlockedClipboardRef.current = onBlockedClipboardAttempt;
-  onRegisterSelectionGetterRef.current = onRegisterSelectionGetter;
+  onRegisterClipboardTargetRef.current = onRegisterClipboardTarget;
 
   const languageConfig = useMemo(() => getLanguageConfig(language), [language]);
   const localColor = useMemo(
@@ -84,23 +78,39 @@ export default function CollaborativeEditor({
     [doc],
   );
 
-  // Register Monaco selection getter for synchronous copy/cut text capture
   useEffect(() => {
     if (!editorReady) return;
-    const getter = () => {
+    const getTarget = (): RoomClipboardTarget | null => {
       const editor = editorRef.current;
-      const model = editor?.getModel();
-      const selections = editor?.getSelections();
-      if (!model || !selections || selections.length === 0) return "";
-      return selections
-        .map((sel) => (sel.isEmpty() ? "" : model.getValueInRange(sel)))
-        .filter(Boolean)
-        .join("\n");
+      const api = monacoApiRef.current;
+      if (!editor?.hasTextFocus() || !api) return null;
+      return {
+        readSelection: () => {
+          const model = editor.getModel();
+          if (!model) return "";
+          return (editor.getSelections() ?? [])
+            .filter((selection) => !selection.isEmpty())
+            .map((selection) => model.getValueInRange(selection))
+            .join("\n");
+        },
+        replaceSelection: (text) => {
+          const selections = editor.getSelections();
+          if (!selections?.length || editor.getOption(api.editor.EditorOption.readOnly)) return false;
+          editor.pushUndoStop();
+          const edited = editor.executeEdits(
+            "room-clipboard",
+            selections.map((range) => ({ range, text })),
+            (operations) => operations.map(({ range }) => new api.Selection(
+              range.endLineNumber, range.endColumn, range.endLineNumber, range.endColumn,
+            )),
+          );
+          editor.pushUndoStop();
+          return edited;
+        },
+      };
     };
-    onRegisterSelectionGetterRef.current?.(getter);
-    return () => {
-      onRegisterSelectionGetterRef.current?.(null);
-    };
+    onRegisterClipboardTargetRef.current?.(getTarget);
+    return () => onRegisterClipboardTargetRef.current?.(null);
   }, [editorReady]);
 
   // Keep local awareness user metadata updated
@@ -228,30 +238,6 @@ export default function CollaborativeEditor({
       onRunRef.current();
     });
     if (!allowClipboard) {
-      const getSelectedText = () => {
-        const model = editor.getModel();
-        const selections = editor.getSelections();
-        if (!model || !selections || selections.length === 0) return "";
-        return selections
-          .map((sel) => (sel.isEmpty() ? "" : model.getValueInRange(sel)))
-          .filter(Boolean)
-          .join("\n");
-      };
-
-      // Disarm copy/cut & window-switching commands inside Monaco while capturing selected text.
-      // Paste (Ctrl/Cmd+V, Shift+Insert) is intentionally left to fire the native DOM "paste" event
-      // so window's capture listener can read clipboardData text before blocking it.
-      const handleBlockedCopy = () => {
-        onBlockedClipboardRef.current?.("copy", getSelectedText());
-      };
-      const handleBlockedCut = () => {
-        onBlockedClipboardRef.current?.("cut", getSelectedText());
-      };
-
-      editor.addCommand(monacoApi.KeyMod.CtrlCmd | monacoApi.KeyCode.KeyC, handleBlockedCopy);
-      editor.addCommand(monacoApi.KeyMod.CtrlCmd | monacoApi.KeyCode.Insert, handleBlockedCopy);
-      editor.addCommand(monacoApi.KeyMod.CtrlCmd | monacoApi.KeyCode.KeyX, handleBlockedCut);
-      editor.addCommand(monacoApi.KeyMod.Shift | monacoApi.KeyCode.Delete, handleBlockedCut);
       editor.addCommand(monacoApi.KeyMod.Alt | monacoApi.KeyCode.Tab, () => {});
       editor.addCommand(
         monacoApi.KeyMod.Alt | monacoApi.KeyMod.Shift | monacoApi.KeyCode.Tab,
@@ -264,12 +250,6 @@ export default function CollaborativeEditor({
       );
       editor.addCommand(monacoApi.KeyMod.Alt | monacoApi.KeyCode.Escape, () => {});
 
-      // Safety net if a paste ever reaches Monaco directly (e.g., OS/IME paste)
-      editor.onDidPaste((pasteEvent) => {
-        const model = editor.getModel();
-        const pastedText = model ? model.getValueInRange(pasteEvent.range) : "";
-        onBlockedClipboardRef.current?.("paste", pastedText);
-      });
     }
     setEditorReady(true);
   }

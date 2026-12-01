@@ -1,12 +1,14 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { io, Socket } from "socket.io-client";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import ExecutionPanel from "@/components/ExecutionPanel";
+import InterviewRecordingControls from "@/components/InterviewRecordingControls";
 import {
   DEFAULT_LANGUAGE_ID,
   getLanguageConfig,
@@ -23,7 +25,9 @@ import {
   releaseSystemKeyboardLock,
   type KeyboardLockState,
 } from "@/lib/keyboard-lock";
-import { useEventLogger } from "@/lib/event-logger";
+import { useEventLogger, type RoomClipboardTarget } from "@/lib/event-logger";
+import { getSessionReportToken, prepareSessionReport } from "@/lib/session-report";
+import { useInterviewRecording } from "@/lib/use-interview-recording";
 import { YjsSocketProvider } from "@/lib/yjs-socket-provider";
 import type { ExecutionResult } from "@/types/execution";
 import type {
@@ -104,6 +108,10 @@ function formatEventLabel(event: IntegrityEventRecord): string {
       const reason = event.metadata?.reason;
       return reason ? `Alt+Tab / Focus loss (${reason})` : "Alt+Tab / Focus loss";
     }
+    case "focus_state":
+      if (event.metadata.state === "away") return "Room lost focus";
+      if (event.metadata.state === "stopped") return "Focus tracking stopped";
+      return "Room in focus";
     case "fullscreen_exit":
       return "Exited fullscreen";
     case "fullscreen_enter":
@@ -208,7 +216,10 @@ export default function RoomPage() {
   const isInterviewer = role === "interviewer";
   const isInterviewerRef = useRef(isInterviewer);
   isInterviewerRef.current = isInterviewer;
-  const editorSelectionGetterRef = useRef<(() => string) | null>(null);
+  const recording = useInterviewRecording(roomId, isInterviewer, socketRef);
+  const { onMessage: onRecordingMessage, stop: stopRecording } = recording;
+  const recordingPeer = participants.find((participant) => participant.id !== myId);
+  const editorClipboardTargetRef = useRef<(() => RoomClipboardTarget | null) | null>(null);
 
   const {
     observedTotals,
@@ -218,8 +229,7 @@ export default function RoomPage() {
     flushPendingDuration,
     refreshSummary,
     applyServerUpdate,
-    copyWithNativeClipboard,
-    reportClipboardAttempt,
+    copyRoomText,
   } = useEventLogger({
     enabled: authPhase === "authorized" && isFullscreenActive,
     role,
@@ -227,7 +237,7 @@ export default function RoomPage() {
     token: roomAuth?.token ?? null,
     socketRef,
     isSuspendedRef: isLoggerSuspendedRef,
-    getEditorSelectionText: () => editorSelectionGetterRef.current?.() ?? "",
+    getEditorClipboardTarget: () => editorClipboardTargetRef.current?.() ?? null,
     onAltTab: () => {
       setShowFocusLossOverlay(true);
       setNotice("Alt+Tab and switching windows/tabs are disabled.");
@@ -241,10 +251,8 @@ export default function RoomPage() {
     onFullscreenEnter: () => {
       setShowFullscreenOverlay(false);
     },
-    onCopyPasteAttempt: (action) => {
-      setNotice(
-        `Clipboard action (${action}) is strictly prohibited during this session.`,
-      );
+    onCopyPasteAttempt: () => {
+      setNotice("You can paste text copied within this room.");
     },
   });
 
@@ -311,6 +319,8 @@ export default function RoomPage() {
           return;
         }
         if (info.status === "ended" || info.status === "expired") {
+          if (existing?.role === "interviewer") await prepareSessionReport(existing);
+          if (cancelled) return;
           clearStoredRoomAuth(roomId);
           setEndedMessage(
             info.status === "expired"
@@ -344,6 +354,10 @@ export default function RoomPage() {
       cancelled = true;
     };
   }, [roomId]);
+
+  useEffect(() => {
+    if (authPhase === "authorized" && roomAuth) void prepareSessionReport(roomAuth);
+  }, [authPhase, roomAuth]);
 
   // Countdown badge for room TTL
   useEffect(() => {
@@ -497,6 +511,7 @@ export default function RoomPage() {
         auth: { token: activeToken },
       });
       socketRef.current = socket;
+      socket.on("room:recording", onRecordingMessage);
 
       socket.on("connect", () => {
         setStatus("Joining room…");
@@ -599,6 +614,7 @@ export default function RoomPage() {
       });
 
       socket.on("room:peer-left", ({ id }) => {
+        stopRecording(false, id);
         peerConnections.current.get(id)?.close();
         peerConnections.current.delete(id);
         peerStreams.current.delete(id);
@@ -615,7 +631,9 @@ export default function RoomPage() {
 
       socket.on("room:ended", async ({ reason, byName }) => {
         if (disposed) return;
+        stopRecording(false);
         await flushPendingDurationRef.current(true);
+        if (roomAuth?.role === "interviewer") await prepareSessionReport(roomAuth);
         if (isInterviewerRef.current) {
           const latestSummary = (await refreshSummaryRef.current()) ?? roomSummaryRef.current;
           if (latestSummary) setFinalSummary(latestSummary);
@@ -684,6 +702,7 @@ export default function RoomPage() {
 
       socket.on("disconnect", () => {
         if (!disposed) {
+          stopRecording(false);
           closePeers();
           teardownYjs();
           setParticipants([]);
@@ -697,6 +716,7 @@ export default function RoomPage() {
 
     return () => {
       disposed = true;
+      stopRecording(false);
       teardownYjs();
       socketRef.current?.disconnect();
       socketRef.current = null;
@@ -710,9 +730,11 @@ export default function RoomPage() {
     closePeers,
     handleSignal,
     makePeerConnection,
+    onRecordingMessage,
     roomId,
     sendSignal,
     stopMedia,
+    stopRecording,
     teardownYjs,
   ]);
 
@@ -1158,7 +1180,9 @@ export default function RoomPage() {
     if (!roomAuth || endingSession) return;
     hasTerminatedRef.current = true;
     setEndingSession(true);
+    stopRecording();
 
+    await prepareSessionReport(roomAuth);
     await flushPendingDurationRef.current(true);
     if (isInterviewerRef.current) {
       const latestSummary = (await refreshSummaryRef.current()) ?? roomSummaryRef.current;
@@ -1201,9 +1225,8 @@ export default function RoomPage() {
     setEndingSession(false);
   }
 
-  // Temporary testing helper to copy session/room ID despite clipboard lock
   async function copySessionId() {
-    const ok = await copyWithNativeClipboard(roomId);
+    const ok = await copyRoomText(roomId);
     if (!ok) {
       setError(`Could not access clipboard. Session ID: ${roomId}`);
       return;
@@ -1220,6 +1243,7 @@ export default function RoomPage() {
 
   function leaveRoom() {
     hasTerminatedRef.current = true;
+    stopRecording();
     void flushPendingDurationRef.current(true);
     releaseSystemKeyboardLock();
     setKeyboardLockState("inactive");
@@ -1259,6 +1283,18 @@ export default function RoomPage() {
           <p className="eyebrow">INTERVIEW ROOM</p>
           <h1>{authPhase === "ended" ? "Session ended" : "Room unavailable"}</h1>
           <p className="muted">{endedMessage || "This room is no longer active."}</p>
+          {authPhase === "ended" && (isInterviewer || getSessionReportToken(roomId)) && (
+            <p>
+              <Link href={"/room/" + encodeURIComponent(roomId) + "/report"}>View session report</Link>
+            </p>
+          )}
+
+          {authPhase === "ended" && isInterviewer && (recording.hasDownload || recording.finishing || recording.message) && (
+            <InterviewRecordingControls
+              recording={recording} isInterviewer
+              peerId={null} localStream={null} remoteStream={null}
+            />
+          )}
 
           {authPhase === "ended" && isInterviewer && summaryToShow && (
             <div className="integrity-summary-card" style={{ marginTop: "16px" }}>
@@ -1544,7 +1580,10 @@ export default function RoomPage() {
                     <strong>Strict Fullscreen:</strong> Exiting fullscreen will prompt you to re-enter fullscreen to continue.
                   </li>
                   <li>
-                    <strong>No Clipboard:</strong> Copying, cutting, pasting, and opening the clipboard are completely prohibited.
+                    <strong>Room Clipboard:</strong> Copy, cut, and paste within the room. Text from other apps or tabs cannot be pasted here.
+                  </li>
+                  <li>
+                    <strong>Activity after an event:</strong> After a detected tab switch or blocked paste, the report records editor line changes and code run times for up to one minute.
                   </li>
                   <li>
                     <strong>No Alt+Tab / Window Switching:</strong> System keyboard lock (in Chrome/Edge) intercepts Alt+Tab, and switching away from this window pauses the session.
@@ -1606,7 +1645,7 @@ export default function RoomPage() {
               isInterviewer
                 ? "Interviewer Host: Viewing live interviewee activity logs"
                 : keyboardLockState === "locked"
-                  ? "Strict Fullscreen, Locked Media, Anti-Clipboard & OS-level Alt+Tab Keyboard Lock Enforced"
+                  ? "Strict Fullscreen, Locked Media, Room Clipboard & OS-level Alt+Tab Keyboard Lock Enforced"
                   : "Strict Fullscreen, Locked Media, Anti-Clipboard & Window-Switch Guard Enforced"
             }
           >
@@ -1652,6 +1691,12 @@ export default function RoomPage() {
         </p>
       )}
 
+      <InterviewRecordingControls
+        recording={recording} isInterviewer={isInterviewer}
+        peerId={recordingPeer?.id ?? null} localStream={localStream}
+        remoteStream={recordingPeer ? (remoteStreams[recordingPeer.id] ?? null) : null}
+      />
+
       <div className="workspace-grid">
         <div className="ide-column">
           <CollaborativeEditor
@@ -1661,11 +1706,8 @@ export default function RoomPage() {
             localName={name}
             isRunning={isRunning}
             allowClipboard={isInterviewer}
-            onBlockedClipboardAttempt={(action, text) =>
-              reportClipboardAttempt(action, text, "monaco")
-            }
-            onRegisterSelectionGetter={(getter) => {
-              editorSelectionGetterRef.current = getter;
+            onRegisterClipboardTarget={(getTarget) => {
+              editorClipboardTargetRef.current = getTarget;
             }}
             onLanguageChange={handleLanguageChange}
             onRunCode={() => void handleRunCode()}

@@ -14,6 +14,13 @@ export type Signal =
   | { type: "description"; description: RTCSessionDescriptionInit }
   | { type: "candidate"; candidate: RTCIceCandidateInit };
 
+export type RecordingAction = "request" | "allow" | "decline" | "started" | "stop";
+export type RecordingMessage = {
+  fromId: string;
+  requestId: string;
+  action: RecordingAction;
+};
+
 export type JoinResponse =
   | {
       ok: true;
@@ -31,6 +38,7 @@ export interface ClientToServerEvents {
   ) => void;
   "room:signal": (request: { targetId: string; signal: Signal }) => void;
   "room:end": () => void;
+  "room:recording": (request: { targetId: string; requestId: string; action: RecordingAction }) => void;
   "yjs:ready": () => void;
   "yjs:sync": (payload: ArrayBuffer | Uint8Array) => void;
   "yjs:awareness": (payload: ArrayBuffer | Uint8Array) => void;
@@ -41,6 +49,7 @@ export interface ClientToServerEvents {
 
 export interface ServerToClientEvents {
   "room:peer-joined": (participant: Participant) => void;
+  "room:recording": (message: RecordingMessage) => void;
   "room:peer-left": (participant: { id: string }) => void;
   "room:ended": (payload: { reason: "ended" | "expired"; endedAt: number; byName?: string }) => void;
   "room:signal": (message: {

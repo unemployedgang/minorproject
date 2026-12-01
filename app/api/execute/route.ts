@@ -8,7 +8,7 @@ import {
   isAllowedOrigin,
   verifyRoomToken,
 } from "@/server/auth";
-import { getRoomById, logExecution } from "@/server/db";
+import { getRoomById, hasReportActivityWindow, logExecution, saveReportActivity } from "@/server/db";
 
 const MAX_CODE_BYTES = 100_000;
 const MAX_STDIN_BYTES = 100_000;
@@ -118,6 +118,17 @@ export async function POST(request: Request) {
       { error: "Standard input exceeds the 100 KB limit." },
       { status: 413 },
     );
+  }
+
+  if (auth.role === "interviewee") {
+    const startedAt = Date.now();
+    try {
+      if (hasReportActivityWindow(auth.roomId, auth.participantId, startedAt)) {
+        saveReportActivity(auth.roomId, auth.participantId, "run", startedAt);
+      }
+    } catch (error) {
+      console.error("Could not save report run activity:", error);
+    }
   }
 
   const result = await executeWithJudge0({

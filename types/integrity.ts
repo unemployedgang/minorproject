@@ -2,6 +2,7 @@ export type ParticipantRole = "interviewer" | "interviewee";
 
 export const INTEGRITY_EVENT_TYPES = [
   "alt_tab",
+  "focus_state",
   "fullscreen_exit",
   "fullscreen_enter",
   "fullscreen_exit_duration",

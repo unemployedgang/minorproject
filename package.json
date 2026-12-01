@@ -2,6 +2,22 @@
   "name": "interview-room",
   "version": "1.0.0",
   "private": true,
+  "description": "A self-hosted peer-to-peer technical interview platform built with Next.js, Socket.IO, WebRTC, Yjs CRDT, Monaco Editor, SQLite, and Judge0 sandboxed code execution.",
+  "homepage": "https://github.com/unemployedgang/minorproject#readme",
+  "bugs": {
+    "url": "https://github.com/unemployedgang/minorproject/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/unemployedgang/minorproject.git"
+  },
+  "license": "ISC",
+  "author": "",
+  "type": "commonjs",
+  "main": "index.js",
+  "directories": {
+    "lib": "lib"
+  },
   "scripts": {
     "dev": "concurrently -k \"next dev\" \"node server/signaling-server.js\"",
     "build": "next build",

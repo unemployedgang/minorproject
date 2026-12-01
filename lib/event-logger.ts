@@ -15,6 +15,11 @@ import type { ClientToServerEvents, ServerToClientEvents } from "@/types/signali
 
 type RoomSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
+export interface RoomClipboardTarget {
+  readSelection: () => string;
+  replaceSelection: (text: string) => boolean;
+}
+
 export interface UseEventLoggerOptions {
   enabled: boolean;
   role: ParticipantRole;
@@ -22,7 +27,7 @@ export interface UseEventLoggerOptions {
   token: string | null;
   socketRef: React.RefObject<Socket<ServerToClientEvents, ClientToServerEvents> | null>;
   isSuspendedRef?: React.RefObject<boolean>;
-  getEditorSelectionText?: () => string;
+  getEditorClipboardTarget?: () => RoomClipboardTarget | null;
   onAltTab?: () => void;
   onFullscreenExit?: () => void;
   onFullscreenEnter?: () => void;
@@ -37,36 +42,37 @@ export interface UseEventLoggerResult {
   refreshSummary: () => Promise<RoomIntegritySummary | null>;
   flushPendingDuration: (useKeepalive?: boolean) => Promise<void>;
   applyServerUpdate: (summary: RoomIntegritySummary) => void;
-  copyWithNativeClipboard: (text: string) => Promise<boolean>;
-  reportClipboardAttempt: (
-    action: "copy" | "cut" | "paste",
-    text: string,
-    source?: "clipboard_event" | "shortcut" | "monaco",
-  ) => void;
+  copyRoomText: (text: string) => Promise<boolean>;
 }
 
 const MAX_CAPTURED_TEXT_LEN = 4000;
+const ROOM_CLIPBOARD_PREFIX = "Interview Room clipboard: ";
 
-function getSelectedDomText(): string {
-  if (typeof document === "undefined") return "";
-  try {
-    const activeEl = document.activeElement;
-    if (
-      activeEl instanceof HTMLInputElement ||
-      activeEl instanceof HTMLTextAreaElement
-    ) {
-      if (!activeEl.classList.contains("inputarea")) {
-        const start = activeEl.selectionStart ?? 0;
-        const end = activeEl.selectionEnd ?? 0;
-        if (end > start) {
-          return activeEl.value.slice(start, end);
-        }
-      }
-    }
-    return window.getSelection()?.toString() ?? "";
-  } catch {
-    return window.getSelection()?.toString() ?? "";
+function createRoomClipboardItem(text: string) {
+  return { text, marker: ROOM_CLIPBOARD_PREFIX + crypto.randomUUID() };
+}
+
+function getStdinClipboardTarget(): RoomClipboardTarget | null {
+  const input = document.activeElement;
+  if (!(input instanceof HTMLTextAreaElement) || !input.classList.contains("io-stdin-textarea")) {
+    return null;
   }
+  return {
+    readSelection: () => input.value.slice(input.selectionStart, input.selectionEnd),
+    replaceSelection: (text) => {
+      if (input.readOnly || input.disabled) return false;
+      input.setRangeText(text, input.selectionStart, input.selectionEnd, "end");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    },
+  };
+}
+
+function getSelectedWorkspaceText(): string {
+  const selection = window.getSelection();
+  const start = selection?.anchorNode?.parentElement?.closest(".workspace-grid");
+  const end = selection?.focusNode?.parentElement?.closest(".workspace-grid");
+  return start && start === end ? selection?.toString() ?? "" : "";
 }
 
 function getFullscreenElement(): Element | null {
@@ -107,7 +113,7 @@ export function useEventLogger({
   token,
   socketRef,
   isSuspendedRef,
-  getEditorSelectionText,
+  getEditorClipboardTarget,
   onAltTab,
   onFullscreenExit,
   onFullscreenEnter,
@@ -133,17 +139,18 @@ export function useEventLogger({
   const outsideStartMsRef = useRef<number | null>(null);
   const altHeldRef = useRef(false);
   const metaHeldRef = useRef(false);
-  const nativeWriteTextRef = useRef<((text: string) => Promise<void>) | null>(null);
+  const roomClipboardRef = useRef<ReturnType<typeof createRoomClipboardItem> | null>(null);
+  const writeSystemClipboardRef = useRef<((text: string) => Promise<void>) | null>(null);
 
   const callbacksRef = useRef({
-    getEditorSelectionText,
+    getEditorClipboardTarget,
     onAltTab,
     onFullscreenExit,
     onFullscreenEnter,
     onCopyPasteAttempt,
   });
   callbacksRef.current = {
-    getEditorSelectionText,
+    getEditorClipboardTarget,
     onAltTab,
     onFullscreenExit,
     onFullscreenEnter,
@@ -238,25 +245,23 @@ export function useEventLogger({
     [isInterviewee, sendIntegrityEvent],
   );
 
-  const copyWithNativeClipboard = useCallback(async (text: string) => {
+  const copyRoomText = useCallback(async (text: string) => {
+    const item = enabled && isInterviewee ? createRoomClipboardItem(text) : null;
     try {
-      const currentClipboard = navigator.clipboard as
-        | (Clipboard & { __locked?: boolean })
-        | undefined;
-      const writeFn =
-        nativeWriteTextRef.current ||
-        (currentClipboard &&
-        !currentClipboard.__locked &&
-        typeof currentClipboard.writeText === "function"
-          ? currentClipboard.writeText.bind(currentClipboard)
-          : null);
-      if (!writeFn) return false;
-      await writeFn(text);
+      if (item) {
+        const write = writeSystemClipboardRef.current;
+        if (!write) return false;
+        roomClipboardRef.current = item;
+        await write(item.marker);
+      } else {
+        await navigator.clipboard.writeText(text);
+      }
       return true;
     } catch {
+      if (item && roomClipboardRef.current === item) roomClipboardRef.current = null;
       return false;
     }
-  }, []);
+  }, [enabled, isInterviewee]);
 
   const reportClipboardAttempt = useCallback(
     (
@@ -340,30 +345,20 @@ export function useEventLogger({
     wasFullscreenRef.current = currentlyFullscreen;
     outsideStartMsRef.current = currentlyFullscreen ? null : Date.now();
 
-    // Neutralize navigator.clipboard while interviewee monitoring is active
+    // Only the room clipboard is available while interviewee monitoring is active.
+    const nativeClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    writeSystemClipboardRef.current = navigator.clipboard?.writeText.bind(navigator.clipboard) ?? null;
+    let clipboardPatched = false;
     try {
-      const existingClipboard = navigator.clipboard as
-        | (Clipboard & { __locked?: boolean })
-        | undefined;
-      if (
-        existingClipboard &&
-        !existingClipboard.__locked &&
-        typeof existingClipboard.writeText === "function"
-      ) {
-        nativeWriteTextRef.current =
-          existingClipboard.writeText.bind(existingClipboard);
-      }
-
       const rejectClipboard = () =>
         Promise.reject(
           new DOMException(
-            "Clipboard access is strictly prohibited in this session.",
+            "System clipboard access is unavailable inside this interview.",
             "NotAllowedError",
           ),
         );
       Object.defineProperty(navigator, "clipboard", {
         value: {
-          __locked: true,
           read: rejectClipboard,
           readText: rejectClipboard,
           write: rejectClipboard,
@@ -372,12 +367,27 @@ export function useEventLogger({
         configurable: true,
         writable: false,
       });
+      clipboardPatched = true;
     } catch {
       // Browser may seal navigator.clipboard in some contexts
     }
 
     let blurTimer: ReturnType<typeof setTimeout> | null = null;
     const pasteFallbackTimers = new Set<number>();
+    let pendingRoomMarker: string | null = null;
+    let focusState: "focused" | "away" | "stopped" | undefined;
+
+    const reportFocusState = (state: "focused" | "away" | "stopped", keepalive = false) => {
+      if (focusState === state) return;
+      focusState = state;
+      void sendIntegrityEvent({ eventType: "focus_state", metadata: { state } }, keepalive);
+    };
+
+    const observeFocus = () => {
+      reportFocusState(document.hidden || !document.hasFocus() ? "away" : "focused");
+    };
+
+    observeFocus();
 
     const recordAltTab = (reason: "visibilitychange" | "blur" | "shortcut") => {
       if (isSuspendedRef?.current) return;
@@ -407,6 +417,7 @@ export function useEventLogger({
     };
 
     const handleVisibilityChange = () => {
+      observeFocus();
       if (document.hidden) {
         recordAltTab("visibilitychange");
       } else {
@@ -415,6 +426,7 @@ export function useEventLogger({
     };
 
     const handleWindowBlur = () => {
+      observeFocus();
       if (blurTimer) clearTimeout(blurTimer);
       blurTimer = setTimeout(() => {
         if (!document.hasFocus() || document.hidden) {
@@ -424,6 +436,7 @@ export function useEventLogger({
     };
 
     const handleWindowFocus = () => {
+      observeFocus();
       if (blurTimer) {
         clearTimeout(blurTimer);
         blurTimer = null;
@@ -467,39 +480,67 @@ export function useEventLogger({
       }
     };
 
-    const getAnySelectedText = () => {
-      const domText = getSelectedDomText();
-      if (domText) return domText;
-      return callbacksRef.current.getEditorSelectionText?.() ?? "";
+    const getClipboardTarget = () =>
+      getStdinClipboardTarget() ?? callbacksRef.current.getEditorClipboardTarget?.();
+
+    const getRoomCopyText = (action: "copy" | "cut") => {
+      const target = getClipboardTarget();
+      const selected = target?.readSelection() ?? getSelectedWorkspaceText();
+      if (!selected || (action === "cut" && !target?.replaceSelection(""))) return "";
+      return selected;
     };
 
-    const handleBlockedClipboard = (event: Event) => {
-      const clipboardEvent = event as ClipboardEvent;
-      let capturedText = "";
-      if (event.type === "paste") {
-        lastNativePasteAtRef.current = Date.now();
-        for (const timerId of pasteFallbackTimers) {
-          window.clearTimeout(timerId);
-        }
-        pasteFallbackTimers.clear();
-        capturedText =
-          clipboardEvent.clipboardData?.getData("text/plain") ||
-          clipboardEvent.clipboardData?.getData("text") ||
-          "";
-      } else if (event.type === "copy" || event.type === "cut") {
-        capturedText = getAnySelectedText();
+    const publishRoomCopy = (text: string) => {
+      const item = createRoomClipboardItem(text);
+      roomClipboardRef.current = item;
+      pendingRoomMarker = item.marker;
+      try {
+        // Dispatch a copy event under the current shortcut's user activation.
+        document.execCommand("copy");
+      } finally {
+        const markerWasWritten = pendingRoomMarker === null;
+        pendingRoomMarker = null;
+        if (!markerWasWritten) void copyRoomText(text);
       }
+    };
 
+    const handleRoomPaste = (systemText: string) => {
+      const item = roomClipboardRef.current;
+      if (item && systemText === item.marker) {
+        getClipboardTarget()?.replaceSelection(item.text);
+        return;
+      }
+      const outsideText = systemText.startsWith(ROOM_CLIPBOARD_PREFIX) ? "" : systemText;
+      reportClipboardAttempt("paste", outsideText, "clipboard_event");
+    };
+
+    const handleClipboardEvent = (event: ClipboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
 
-      if (
-        event.type === "copy" ||
-        event.type === "cut" ||
-        event.type === "paste"
-      ) {
-        reportClipboardAttempt(event.type, capturedText, "clipboard_event");
+      const data = event.clipboardData;
+      if (event.type === "paste") {
+        lastNativePasteAtRef.current = Date.now();
+        for (const timerId of pasteFallbackTimers) window.clearTimeout(timerId);
+        pasteFallbackTimers.clear();
+        handleRoomPaste(data?.getData("text/plain") || data?.getData("text") || "");
+        return;
+      }
+      if (!data) return;
+
+      if (event.type === "copy" && pendingRoomMarker !== null) {
+        data.setData("text/plain", pendingRoomMarker);
+        pendingRoomMarker = null;
+        return;
+      }
+
+      if (event.type === "copy" || event.type === "cut") {
+        const text = getRoomCopyText(event.type);
+        if (!text) return;
+        const item = createRoomClipboardItem(text);
+        roomClipboardRef.current = item;
+        data.setData("text/plain", item.marker);
       }
     };
 
@@ -519,14 +560,14 @@ export function useEventLogger({
         const now = Date.now();
         if (now - lastNativePasteAtRef.current >= 40) {
           lastNativePasteAtRef.current = now;
-          reportClipboardAttempt("paste", text, "clipboard_event");
+          handleRoomPaste(text);
         }
       } else if (event.inputType === "deleteByCut") {
-        const selected = getAnySelectedText();
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
-        reportClipboardAttempt("cut", selected, "clipboard_event");
+        const text = getRoomCopyText("cut");
+        if (text) void copyRoomText(text);
       }
     };
 
@@ -583,19 +624,18 @@ export function useEventLogger({
 
       if (isCopyShortcut || isCutShortcut) {
         const action = isCutShortcut ? "cut" : "copy";
-        const selected = getAnySelectedText();
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
         if (!event.repeat) {
-          reportClipboardAttempt(action, selected, "shortcut");
+          const text = getRoomCopyText(action);
+          if (text) publishRoomCopy(text);
         }
         return;
       }
 
-      // For paste shortcuts, allow the browser to fire the native "paste" ClipboardEvent so
-      // clipboardData.getData("text/plain") can be captured before handleBlockedClipboard cancels it.
-      // Fall back to a shortcut log if focus is on a non-editable element that skips "paste".
+      // Let the native paste event supply the clipboard contents before deciding its source.
+      // A non-editable target may skip the paste event, so keep a shortcut fallback.
       if (isPasteShortcut && !event.repeat) {
         const shortcutAt = Date.now();
         const timerId = window.setTimeout(() => {
@@ -637,6 +677,8 @@ export function useEventLogger({
     };
 
     const handlePageHide = () => {
+      roomClipboardRef.current = null;
+      reportFocusState("stopped", true);
       void flushPendingDuration(true);
     };
 
@@ -645,16 +687,24 @@ export function useEventLogger({
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("blur", handleWindowBlur);
     window.addEventListener("focus", handleWindowFocus);
-    window.addEventListener("copy", handleBlockedClipboard, true);
-    window.addEventListener("cut", handleBlockedClipboard, true);
-    window.addEventListener("paste", handleBlockedClipboard, true);
+    window.addEventListener("copy", handleClipboardEvent, true);
+    window.addEventListener("cut", handleClipboardEvent, true);
+    window.addEventListener("paste", handleClipboardEvent, true);
     window.addEventListener("beforeinput", handleBeforeInput, true);
     window.addEventListener("contextmenu", handleContextMenu, true);
     window.addEventListener("keydown", handleKeyDown, true);
     window.addEventListener("keyup", handleKeyUp, true);
     window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("pageshow", observeFocus);
 
     return () => {
+      roomClipboardRef.current = null;
+      writeSystemClipboardRef.current = null;
+      if (clipboardPatched) {
+        if (nativeClipboard) Object.defineProperty(navigator, "clipboard", nativeClipboard);
+        else Reflect.deleteProperty(navigator, "clipboard");
+      }
+      reportFocusState("stopped", true);
       if (blurTimer) clearTimeout(blurTimer);
       for (const timerId of pasteFallbackTimers) {
         window.clearTimeout(timerId);
@@ -670,16 +720,18 @@ export function useEventLogger({
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("blur", handleWindowBlur);
       window.removeEventListener("focus", handleWindowFocus);
-      window.removeEventListener("copy", handleBlockedClipboard, true);
-      window.removeEventListener("cut", handleBlockedClipboard, true);
-      window.removeEventListener("paste", handleBlockedClipboard, true);
+      window.removeEventListener("copy", handleClipboardEvent, true);
+      window.removeEventListener("cut", handleClipboardEvent, true);
+      window.removeEventListener("paste", handleClipboardEvent, true);
       window.removeEventListener("beforeinput", handleBeforeInput, true);
       window.removeEventListener("contextmenu", handleContextMenu, true);
       window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("keyup", handleKeyUp, true);
       window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("pageshow", observeFocus);
     };
   }, [
+    copyRoomText,
     enabled,
     flushPendingDuration,
     isInterviewee,
@@ -714,7 +766,6 @@ export function useEventLogger({
     refreshSummary,
     flushPendingDuration,
     applyServerUpdate,
-    copyWithNativeClipboard,
-    reportClipboardAttempt,
+    copyRoomText,
   };
 }

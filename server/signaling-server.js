@@ -163,6 +163,24 @@ io.on("connection", (socket) => {
     });
   });
 
+  socket.on("room:recording", (payload) => {
+    if (!payload || typeof payload !== "object") return;
+    const { targetId, requestId, action } = payload;
+    if (typeof targetId !== "string" || typeof requestId !== "string" ||
+      !/^[a-f0-9-]{36}$/i.test(requestId)) return;
+
+    const participants = roomParticipants.get(socket.data.roomId);
+    const sender = participants?.get(socket.id);
+    const target = participants?.get(targetId);
+    if (!sender || !target || sender.role === target.role) return;
+    const permitted = action === "stop" ||
+      (sender.role === "interviewer" && (action === "request" || action === "started")) ||
+      (sender.role === "interviewee" && (action === "allow" || action === "decline"));
+    if (!permitted) return;
+
+    io.to(targetId).emit("room:recording", { fromId: socket.id, requestId, action });
+  });
+
   socket.on("room:end", () => {
     const roomId = socket.data.roomId;
     if (!roomId) return;

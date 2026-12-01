@@ -69,5 +69,22 @@ export function logIntegrityEvent(params: {
 }): IntegrityEventRecord;
 export function getIntegrityEvents(roomId: string): IntegrityEventRecord[];
 export function getIntegritySummary(roomId: string): RoomIntegritySummary;
+export const REVIEW_FOLLOW_UP_MS: number;
+export function hasReportActivityWindow(roomId: string, participantId: string, timestamp: number): boolean;
+export function saveReportActivity(
+  roomId: string,
+  participantId: string,
+  kind: "edit" | "run",
+  timestamp: number,
+  lineRanges?: Array<[number, number]>,
+): void;
+export function getReportActivity(roomId: string): Array<{
+  id: number;
+  participantId: string;
+  kind: "window" | "edit" | "run";
+  timestamp: number;
+  eventId: number | null;
+  lineRanges: string | null;
+}>;
 export const VALID_INTEGRITY_EVENT_TYPES: Set<string>;
 export function cleanupExpiredRooms(): string[];
