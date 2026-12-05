@@ -8,6 +8,7 @@ interface ExecutionPanelProps {
   result: ExecutionResult | null;
   isRunning: boolean;
   runningBy: string | null;
+  allowClipboard?: boolean;
   onClearOutput: () => void;
 }
 
@@ -40,6 +41,7 @@ export default function ExecutionPanel({
   result,
   isRunning,
   runningBy,
+  allowClipboard = false,
   onClearOutput,
 }: ExecutionPanelProps) {
   const statusVariant = getStatusVariant(result, isRunning);
@@ -75,6 +77,30 @@ export default function ExecutionPanel({
           className="io-stdin-textarea"
           value={stdin}
           onChange={(event) => onStdinChange(event.target.value)}
+          onPaste={(e) => {
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
+          onCopy={(e) => {
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
+          onCut={(e) => {
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
+          onContextMenu={(e) => {
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
           placeholder="Enter stdin test input here (synced with peer)…"
           spellCheck={false}
         />
@@ -117,7 +143,27 @@ export default function ExecutionPanel({
           </div>
         </div>
 
-        <div className="io-terminal-body">
+        <div
+          className="io-terminal-body"
+          onCopy={(e) => {
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
+          onCut={(e) => {
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
+          onContextMenu={(e) => {
+            if (!allowClipboard) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
+        >
           {!result && !isRunning && (
             <p className="io-placeholder">
               Click <strong>Run Code</strong> (or press Ctrl+Enter / Cmd+Enter) to execute in the Judge0 sandbox.

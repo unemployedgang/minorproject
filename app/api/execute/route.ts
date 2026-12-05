@@ -1,3 +1,4 @@
+import { storeExecution } from "@/server/mongo-report-store";
 import { NextResponse } from "next/server";
 import { executeWithJudge0 } from "@/lib/judge0";
 import { SUPPORTED_LANGUAGES } from "@/lib/languages";
@@ -8,7 +9,7 @@ import {
   isAllowedOrigin,
   verifyRoomToken,
 } from "@/server/auth";
-import { getRoomById, logExecution } from "@/server/db";
+import { getRoomById, hasReportActivityWindow, logExecution, saveReportActivity } from "@/server/db";
 
 const MAX_CODE_BYTES = 100_000;
 const MAX_STDIN_BYTES = 100_000;
@@ -120,13 +121,24 @@ export async function POST(request: Request) {
     );
   }
 
+  if (auth.role === "interviewee") {
+    const startedAt = Date.now();
+    try {
+      if (hasReportActivityWindow(auth.roomId, auth.participantId, startedAt)) {
+        saveReportActivity(auth.roomId, auth.participantId, "run", startedAt);
+      }
+    } catch (error) {
+      console.error("Could not save report run activity:", error);
+    }
+  }
+
   const result = await executeWithJudge0({
     sourceCode,
     language,
     stdin: normalizedStdin,
   });
 
-  logExecution({
+  const run = {
     roomId: auth.roomId,
     ranBy: auth.name,
     language: result.language,
@@ -134,7 +146,12 @@ export async function POST(request: Request) {
     exitCode: result.exitCode,
     timeSec: result.time,
     memoryKb: result.memory,
-  });
+  };
+  try {
+    if (!await storeExecution(run, room.expires_at)) logExecution(run);
+  } catch {
+    return NextResponse.json({ ...result, ranBy: auth.name, error: "The execution result could not be saved." }, { status: 503 });
+  }
 
   return NextResponse.json(
     { ...result, ranBy: auth.name },

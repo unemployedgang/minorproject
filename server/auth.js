@@ -14,19 +14,21 @@ async function verifyPassword(password, hash) {
   return bcrypt.compare(password, hash);
 }
 
-function signRoomToken({ roomId, participantId, name, expiresAt }) {
+function signRoomToken({ roomId, participantId, name, role = "interviewee", expiresAt }) {
   const secret = getJwtSecret();
   const maxLifetimeSec = 4 * 60 * 60;
   const remainingSec = expiresAt
     ? Math.max(60, Math.floor((expiresAt - Date.now()) / 1000))
     : maxLifetimeSec;
   const expiresIn = Math.min(remainingSec, maxLifetimeSec);
+  const safeRole = role === "interviewer" ? "interviewer" : "interviewee";
 
   return jwt.sign(
     {
       roomId,
       participantId,
       name,
+      role: safeRole,
     },
     secret,
     {
@@ -55,6 +57,7 @@ function verifyRoomToken(token) {
       roomId: payload.roomId,
       participantId: payload.participantId,
       name: payload.name,
+      role: payload.role === "interviewer" ? "interviewer" : "interviewee",
       exp: typeof payload.exp === "number" ? payload.exp : undefined,
     };
   } catch {

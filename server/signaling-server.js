@@ -1,7 +1,7 @@
 const { createServer } = require("node:http");
 const { Server } = require("socket.io");
 const { loadEnv, getAllowedOrigins } = require("./env");
-const { verifyRoomToken } = require("./auth");
+const { verifyRoomToken, checkRateLimit } = require("./auth");
 const {
   getDb,
   getRoomById,
@@ -9,6 +9,9 @@ const {
   registerActiveParticipant,
   unregisterActiveParticipant,
   clearAllActiveParticipants,
+  logIntegrityEvent,
+  getIntegritySummary,
+  VALID_INTEGRITY_EVENT_TYPES,
   cleanupExpiredRooms,
 } = require("./db");
 const {
@@ -112,10 +115,12 @@ io.on("connection", (socket) => {
     participants.set(socket.id, {
       name: participantName,
       participantId: auth.participantId,
+      role: auth.role,
     });
     roomParticipants.set(roomId, participants);
     socket.data.roomId = roomId;
     socket.data.name = participantName;
+    socket.data.role = auth.role;
     socket.join(roomId);
 
     registerActiveParticipant({
@@ -156,6 +161,24 @@ io.on("connection", (socket) => {
       fromName: socket.data.name,
       signal,
     });
+  });
+
+  socket.on("room:recording", (payload) => {
+    if (!payload || typeof payload !== "object") return;
+    const { targetId, requestId, action } = payload;
+    if (typeof targetId !== "string" || typeof requestId !== "string" ||
+      !/^[a-f0-9-]{36}$/i.test(requestId)) return;
+
+    const participants = roomParticipants.get(socket.data.roomId);
+    const sender = participants?.get(socket.id);
+    const target = participants?.get(targetId);
+    if (!sender || !target || sender.role === target.role) return;
+    const permitted = action === "stop" ||
+      (sender.role === "interviewer" && (action === "request" || action === "started")) ||
+      (sender.role === "interviewee" && (action === "allow" || action === "decline"));
+    if (!permitted) return;
+
+    io.to(targetId).emit("room:recording", { fromId: socket.id, requestId, action });
   });
 
   socket.on("room:end", () => {
@@ -209,6 +232,50 @@ io.on("connection", (socket) => {
     };
     setRoomLastExecution(roomId, enriched);
     socket.to(roomId).emit("code:result", enriched);
+  });
+
+  socket.on("integrity:event", (payload) => {
+    const roomId = socket.data.roomId;
+    if (!roomId || !payload || typeof payload !== "object") return;
+    if (auth.role !== "interviewee") return;
+
+    const { eventType, metadata, timestamp } = payload;
+    if (
+      typeof eventType !== "string" ||
+      !VALID_INTEGRITY_EVENT_TYPES.has(eventType)
+    ) {
+      return;
+    }
+
+    const rateLimit = checkRateLimit({
+      key: `integrity:${roomId}:${auth.participantId}`,
+      maxAttempts: 120,
+      windowMs: 60 * 1000,
+    });
+    if (!rateLimit.allowed) return;
+
+    try {
+      const event = logIntegrityEvent({
+        roomId,
+        participantId: auth.participantId,
+        participantName: socket.data.name || auth.name,
+        eventType,
+        metadata:
+          metadata && typeof metadata === "object" ? metadata : {},
+        createdAt: typeof timestamp === "number" ? timestamp : undefined,
+      });
+      const summary = getIntegritySummary(roomId);
+      const participants = roomParticipants.get(roomId);
+      if (participants) {
+        for (const [targetSocketId, participant] of participants.entries()) {
+          if (participant.role === "interviewer") {
+            io.to(targetSocketId).emit("integrity:update", { event, summary });
+          }
+        }
+      }
+    } catch (err) {
+      console.error("Failed to persist integrity event:", err);
+    }
   });
 
   socket.on("disconnect", () => {

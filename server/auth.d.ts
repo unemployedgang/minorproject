@@ -1,7 +1,10 @@
+import type { ParticipantRole } from "@/types/integrity";
+
 export interface RoomTokenPayload {
   roomId: string;
   participantId: string;
   name: string;
+  role: ParticipantRole;
   exp?: number;
 }
 
@@ -17,6 +20,7 @@ export function signRoomToken(params: {
   roomId: string;
   participantId: string;
   name: string;
+  role?: ParticipantRole;
   expiresAt?: number;
 }): string;
 export function verifyRoomToken(token: string | null | undefined): RoomTokenPayload | null;

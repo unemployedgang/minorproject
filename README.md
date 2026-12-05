@@ -1,6 +1,6 @@
 # Interview Room
 
-A self-hosted peer-to-peer technical interview platform built with Next.js, Socket.IO, WebRTC, Yjs CRDT, Monaco Editor, SQLite, and Judge0 sandboxed code execution.
+A self-hosted peer-to-peer technical interview platform built with Next.js, Socket.IO, WebRTC, Yjs CRDT, Monaco Editor, SQLite, MongoDB, and Judge0 sandboxed code execution.
 
 ## Run locally
 
@@ -33,6 +33,7 @@ docker compose up -d --build
 | `WEB_ORIGIN` | Comma-separated allowed web origins | `http://localhost:3000` |
 | `NEXT_PUBLIC_SIGNALING_URL` | Signaling server URL used by the browser | `http://localhost:3001` |
 | `JWT_SECRET` | Secret for signing short-lived room JWTs (required in prod) | Auto-generated dev secret in `data/.jwt-secret` |
+| `MONGODB_URI` | MongoDB connection URI including the database name. New report participants and execution records use this database. Reports also include historical SQLite records. Compose provides a private MongoDB service and persistent volume. | SQLite-only when unset |
 | `DATABASE_PATH` | SQLite database file path | `./data/interview-room.db` |
 | `ROOM_TTL_MINUTES` | Room expiration lifetime in minutes | `120` |
 | `REPORT_RETENTION_HOURS` | Hours to retain ended/expired room data before GC purge | `24` |
