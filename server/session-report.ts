@@ -1,3 +1,4 @@
+import { reportStore } from "./mongo-report-store";
 import { createHmac } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import jwt from "jsonwebtoken";
@@ -88,15 +89,24 @@ function readMeasuredInteger(value: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-export function buildSessionReport(
+export async function buildSessionReport(
   room: ReportRoom & { status: "ended" | "expired"; endedAt: number; availableUntil: number },
   interviewer: ReportInterviewer,
-): SessionReport {
+): Promise<SessionReport> {
   const db = getRosterDb();
   const roster = db.prepare(
     `SELECT participant_id AS id, name, role FROM report_participants
      WHERE room_id = ? ORDER BY role DESC, name, participant_id`,
   ).all(room.id) as Array<{ id: string; name: string; role: ParticipantRole }>;
+  const store = await reportStore();
+  const [members, runGroups] = store ? await Promise.all([
+    store.members.find({ roomId: room.id }).sort({ name: 1, participantId: 1 }).toArray(),
+    store.runs.aggregate<{ _id: string; count: number; names: string[] }>([
+      { $match: { roomId: room.id } },
+      { $group: { _id: "$statusDescription", count: { $sum: 1 }, names: { $addToSet: "$ranBy" } } },
+    ]).toArray(),
+  ]) : [[], []];
+  for (const member of members) roster.push({ id: member.participantId, name: member.name, role: member.role });
   const participants = new Map<string, ReportParticipant>();
   participants.set(interviewer.participantId, { id: interviewer.participantId, name: interviewer.name, role: "interviewer" });
   for (const participant of roster) participants.set(participant.id, participant);
@@ -221,9 +231,19 @@ export function buildSessionReport(
   const runnerNames = db.prepare(
     "SELECT DISTINCT ran_by AS name FROM execution_logs WHERE room_id = ? ORDER BY name",
   ).all(room.id) as Array<{ name: string }>;
+  for (const group of runGroups) {
+    const previous = statuses.find(entry => entry.status === group._id);
+    if (previous) previous.count += group.count;
+    else statuses.push({ status: group._id, count: group.count });
+    for (const name of group.names) runnerNames.push({ name });
+  }
+  statuses.sort((a, b) => b.count - a.count || a.status.localeCompare(b.status));
   const reportParticipants = Array.from(participants.values());
   for (const { name } of runnerNames) {
-    if (!knownNames.has(name)) reportParticipants.push({ id: null, name, role: null });
+    if (!knownNames.has(name)) {
+      reportParticipants.push({ id: null, name, role: null });
+      knownNames.add(name);
+    }
   }
 
   return {

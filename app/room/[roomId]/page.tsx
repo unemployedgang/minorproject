@@ -1,5 +1,8 @@
 "use client";
 
+import { Check, Circle } from "lucide-react";
+import ThemeSwitch from "@/components/ThemeSwitch";
+
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -48,7 +51,9 @@ const CollaborativeEditor = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="editor-loading">Loading collaborative editor…</div>
+      <div className="flex min-h-[280px] items-center justify-center rounded-xl border border-edge bg-tint text-sm font-medium text-secondary">
+        Loading collaborative editor…
+      </div>
     ),
   },
 );
@@ -493,7 +498,6 @@ export default function RoomPage() {
       }
 
       if (stream) {
-        // Enforce that camera and mic tracks remain on continuously
         stream.getTracks().forEach((track) => {
           track.enabled = true;
           track.onended = () => {
@@ -788,53 +792,6 @@ export default function RoomPage() {
     }
   }, []);
 
-  // Handler to close session automatically when exiting fullscreen
-  const terminateSessionDueToFullscreenExit = useCallback(async () => {
-    if (hasTerminatedRef.current) return;
-    hasTerminatedRef.current = true;
-
-    await flushPendingDurationRef.current(true);
-    if (isInterviewerRef.current) {
-      const latestSummary = (await refreshSummaryRef.current()) ?? roomSummaryRef.current;
-      if (latestSummary) setFinalSummary(latestSummary);
-    }
-
-    const codeSnapshot = yjsDocRef.current?.getText("code").toString() ?? "";
-    const activeLanguage =
-      (yjsDocRef.current?.getMap<string | boolean>("roomState").get("language") as string) ||
-      language;
-
-    try {
-      if (roomAuth?.token) {
-        await fetch(`/api/rooms/${encodeURIComponent(roomId)}/end`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${roomAuth.token}`,
-          },
-          body: JSON.stringify({ codeSnapshot, language: activeLanguage }),
-        });
-      }
-    } catch {
-      // Ignore network errors on emergency exit
-    }
-
-    releaseSystemKeyboardLock();
-    setKeyboardLockState("inactive");
-    socketRef.current?.emit("room:end");
-    clearStoredRoomAuth(roomId);
-    teardownYjs();
-    closePeers();
-    stopMedia();
-    socketRef.current?.disconnect();
-
-    setIsFullscreenActive(false);
-    setEndedMessage(
-      "Session automatically closed: You exited fullscreen mode. Strict fullscreen is required throughout the interview.",
-    );
-    setAuthPhase("ended");
-  }, [closePeers, language, roomId, roomAuth, stopMedia, teardownYjs]);
-
   async function reenterFullscreen() {
     try {
       window.focus();
@@ -892,7 +849,6 @@ export default function RoomPage() {
         if (dev > maxDev) maxDev = dev;
       }
 
-      // Convert max deviation (0-128) to 0-100% volume
       const vol = Math.min(100, Math.round((maxDev / 128) * 160));
 
       const now = performance.now();
@@ -951,7 +907,6 @@ export default function RoomPage() {
         localStreamRef.current = stream;
         setLocalStream(stream);
         setEnablingMedia(false);
-        // After enabling devices, allow user to test mic above 40% volume
         return;
       } catch (mediaErr) {
         setEnablingMedia(false);
@@ -962,14 +917,13 @@ export default function RoomPage() {
           isDenied
             ? "Camera and microphone permissions were denied. You must grant camera and mic permissions in your browser before entering the session."
             : mediaErr instanceof Error
-            ? `Camera/mic error: ${mediaErr.message}`
-            : "Camera and microphone access is required to proceed.",
+              ? `Camera/mic error: ${mediaErr.message}`
+              : "Camera and microphone access is required to proceed.",
         );
         return;
       }
     }
 
-    // Require mic volume verification (> 40% volume)
     if (!micCheckPassed) {
       setGateError(
         `Microphone check required: Speak into your microphone so volume goes above ${MIC_VOLUME_THRESHOLD}% to unlock the session.`,
@@ -978,8 +932,6 @@ export default function RoomPage() {
       return;
     }
 
-    // For interviewer: enter the room directly without forcing fullscreen/keyboard lock.
-    // For interviewee: enforce strict fullscreen & system keyboard lock.
     if (isInterviewer) {
       hasTerminatedRef.current = false;
       setShowFocusLossOverlay(false);
@@ -988,7 +940,6 @@ export default function RoomPage() {
       return;
     }
 
-    // Now that camera and mic are permitted and voice check passed, enter fullscreen & lock system keys
     try {
       await enterFullscreenAndLockKeyboard();
       hasTerminatedRef.current = false;
@@ -1257,13 +1208,30 @@ export default function RoomPage() {
     router.push("/");
   }
 
+  const primaryBtnClass =
+    "inline-flex h-11 items-center justify-center rounded-full bg-action px-6 text-sm font-medium text-on-action shadow-xs transition hover:bg-action-hover disabled:cursor-not-allowed disabled:opacity-45";
+  const secondaryBtnClass =
+    "inline-flex items-center justify-center rounded-full border border-edge bg-panel px-4 py-2 text-sm font-medium text-copy shadow-2xs transition hover:border-edge hover:bg-tint";
+  const pillClass =
+    "inline-flex items-center rounded-full border border-edge bg-tint px-3 py-1 font-mono text-xs font-medium text-secondary";
+
   if (authPhase === "checking") {
     return (
-      <main className="landing">
-        <section className="panel">
-          <p className="eyebrow">INTERVIEW ROOM</p>
-          <h1>Verifying room…</h1>
-          <p className="muted">Checking session access for room {roomId}.</p>
+      <main className="relative flex min-h-screen items-center justify-center bg-canvas px-6 py-12 text-copy">
+        <div className="fixed top-5 right-5 z-20">
+          <ThemeSwitch />
+        </div>
+        <section className="w-full max-w-md rounded-2xl border border-edge bg-panel p-8 shadow-sm">
+          <p className="font-mono text-xs font-semibold tracking-widest text-link uppercase">
+            INTERVIEW ROOM
+          </p>
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-copy">
+            Verifying room…
+          </h1>
+          <p className="mt-2 text-sm text-secondary">
+            Checking session access for room{" "}
+            <span className="font-mono text-copy">{roomId}</span>.
+          </p>
         </section>
       </main>
     );
@@ -1277,66 +1245,107 @@ export default function RoomPage() {
           .slice()
           .reverse()
       : [];
+
     return (
-      <main className="landing">
-        <section className="panel" style={{ maxWidth: summaryToShow ? "640px" : undefined }}>
-          <p className="eyebrow">INTERVIEW ROOM</p>
-          <h1>{authPhase === "ended" ? "Session ended" : "Room unavailable"}</h1>
-          <p className="muted">{endedMessage || "This room is no longer active."}</p>
+      <main className="relative flex min-h-screen items-center justify-center bg-canvas px-6 py-12 text-copy">
+        <div className="fixed top-5 right-5 z-20">
+          <ThemeSwitch />
+        </div>
+        <section
+          className={`w-full rounded-2xl border border-edge bg-panel p-8 shadow-sm ${
+            summaryToShow ? "max-w-2xl" : "max-w-md"
+          }`}
+        >
+          <p className="font-mono text-xs font-semibold tracking-widest text-link uppercase">
+            INTERVIEW ROOM
+          </p>
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-copy">
+            {authPhase === "ended" ? "Session ended" : "Room unavailable"}
+          </h1>
+          <p className="mt-2 text-sm leading-relaxed text-secondary">
+            {endedMessage || "This room is no longer active."}
+          </p>
+
           {authPhase === "ended" && (isInterviewer || getSessionReportToken(roomId)) && (
-            <p>
-              <Link href={"/room/" + encodeURIComponent(roomId) + "/report"}>View session report</Link>
+            <p className="mt-3">
+              <Link
+                href={"/room/" + encodeURIComponent(roomId) + "/report"}
+                className="text-sm font-medium text-link underline underline-offset-4 hover:text-link"
+              >
+                View session report
+              </Link>
             </p>
           )}
 
-          {authPhase === "ended" && isInterviewer && (recording.hasDownload || recording.finishing || recording.message) && (
-            <InterviewRecordingControls
-              recording={recording} isInterviewer
-              peerId={null} localStream={null} remoteStream={null}
-            />
-          )}
+          {authPhase === "ended" &&
+            isInterviewer &&
+            (recording.hasDownload || recording.finishing || recording.message) && (
+              <div className="mt-4">
+                <InterviewRecordingControls
+                  recording={recording}
+                  isInterviewer
+                  peerId={null}
+                  localStream={null}
+                  remoteStream={null}
+                />
+              </div>
+            )}
 
           {authPhase === "ended" && isInterviewer && summaryToShow && (
-            <div className="integrity-summary-card" style={{ marginTop: "16px" }}>
-              <div className="integrity-card-header">
-                <span>Session Event Log Summary</span>
-                <span className="muted" style={{ fontSize: "11px" }}>
+            <div className="mt-5 rounded-xl border border-edge bg-tint p-4">
+              <div className="flex items-center justify-between border-b border-edge pb-3">
+                <span className="text-xs font-semibold tracking-wide text-copy uppercase">
+                  Session Event Log Summary
+                </span>
+                <span className="font-mono text-xs text-secondary">
                   {summaryToShow.events.length} events
                 </span>
               </div>
-              <div className="integrity-metrics-grid">
-                <div className="integrity-metric-item">
-                  <span className="integrity-metric-label">Alt+Tab / Focus</span>
-                  <strong className="integrity-metric-value">
+
+              <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-lg border border-edge bg-panel p-3">
+                  <span className="block text-[11px] font-medium text-secondary">
+                    Alt+Tab / Focus
+                  </span>
+                  <strong className="mt-0.5 block font-mono text-base text-copy">
                     {summaryToShow.totals.altTabCount}
                   </strong>
                 </div>
-                <div className="integrity-metric-item">
-                  <span className="integrity-metric-label">Fullscreen Exits</span>
-                  <strong className="integrity-metric-value">
+                <div className="rounded-lg border border-edge bg-panel p-3">
+                  <span className="block text-[11px] font-medium text-secondary">
+                    Fullscreen Exits
+                  </span>
+                  <strong className="mt-0.5 block font-mono text-base text-copy">
                     {summaryToShow.totals.fullscreenExitCount}
                   </strong>
                 </div>
-                <div className="integrity-metric-item">
-                  <span className="integrity-metric-label">Outside Fullscreen</span>
-                  <strong className="integrity-metric-value">
+                <div className="rounded-lg border border-edge bg-panel p-3">
+                  <span className="block text-[11px] font-medium text-secondary">
+                    Outside Fullscreen
+                  </span>
+                  <strong className="mt-0.5 block font-mono text-base text-copy">
                     {summaryToShow.totals.fullscreenExitSeconds}s
                   </strong>
                 </div>
-                <div className="integrity-metric-item">
-                  <span className="integrity-metric-label">Copy / Paste</span>
-                  <strong className="integrity-metric-value">
+                <div className="rounded-lg border border-edge bg-panel p-3">
+                  <span className="block text-[11px] font-medium text-secondary">
+                    Copy / Paste
+                  </span>
+                  <strong className="mt-0.5 block font-mono text-base text-copy">
                     {summaryToShow.totals.copyPasteCount}
                   </strong>
                 </div>
               </div>
 
               {summaryToShow.byParticipant.length > 0 && (
-                <div className="integrity-participant-list">
+                <div className="mt-3 divide-y divide-edge rounded-lg border border-edge bg-panel">
                   {summaryToShow.byParticipant.map((p) => (
-                    <div key={p.participantId} className="integrity-participant-row">
-                      <span>{p.participantName}</span>
-                      <span className="muted">
+                    <div
+                      key={p.participantId}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                    >
+                      <span className="font-medium text-copy">{p.participantName}</span>
+                      <span className="font-mono text-secondary">
                         Alt+Tab {p.altTabCount} · FS Exits {p.fullscreenExitCount} (
                         {p.fullscreenExitSeconds}s) · Copy/Paste {p.copyPasteCount}
                       </span>
@@ -1346,8 +1355,8 @@ export default function RoomPage() {
               )}
 
               {endedClipboardEvents.length > 0 && (
-                <div className="integrity-clipboard-list">
-                  <div className="integrity-clipboard-heading">
+                <div className="mt-3 space-y-2">
+                  <div className="text-xs font-semibold text-secondary">
                     Captured Copy / Cut / Paste Content
                   </div>
                   {endedClipboardEvents.map((ev) => {
@@ -1359,13 +1368,18 @@ export default function RoomPage() {
                         ? ev.metadata.textLength
                         : text.length;
                     return (
-                      <div key={ev.id} className="integrity-clipboard-entry">
-                        <div className="integrity-clipboard-meta">
-                          <span>
-                            <strong>{ev.participantName}</strong> · {action} ({textLen}{" "}
-                            chars{ev.metadata?.truncated ? ", truncated" : ""})
+                      <div
+                        key={ev.id}
+                        className="rounded-lg border border-edge bg-panel p-3"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="text-secondary">
+                            <strong className="text-copy">{ev.participantName}</strong> ·{" "}
+                            <span className="font-mono font-medium text-link">{action}</span>{" "}
+                            ({textLen} chars
+                            {ev.metadata?.truncated ? ", truncated" : ""})
                           </span>
-                          <span className="integrity-timeline-time">
+                          <span className="font-mono text-[11px] text-secondary">
                             {new Date(ev.createdAt).toLocaleTimeString([], {
                               hour: "2-digit",
                               minute: "2-digit",
@@ -1373,7 +1387,7 @@ export default function RoomPage() {
                             })}
                           </span>
                         </div>
-                        <pre className="integrity-clipboard-pre">
+                        <pre className="mt-2 overflow-x-auto rounded-md border border-edge bg-tint p-2.5 font-mono text-xs text-copy">
                           {text || "(empty / no text payload)"}
                         </pre>
                       </div>
@@ -1386,8 +1400,7 @@ export default function RoomPage() {
 
           <button
             type="button"
-            className="primary-button"
-            style={{ width: "100%", marginTop: "16px" }}
+            className={`${primaryBtnClass} mt-6 w-full`}
             onClick={() => router.push("/")}
           >
             Back to home
@@ -1399,52 +1412,79 @@ export default function RoomPage() {
 
   if (authPhase === "password_prompt") {
     return (
-      <main className="landing">
-        <section className="panel landing-panel">
-          <p className="eyebrow">PRIVATE ROOM</p>
-          <h1>Enter room password</h1>
-          <p className="muted">
-            Room <span className="room-id-pill">{roomId}</span>
+      <main className="relative flex min-h-screen items-center justify-center bg-canvas px-6 py-12 text-copy">
+        <div className="fixed top-5 right-5 z-20">
+          <ThemeSwitch />
+        </div>
+        <section className="w-full max-w-md rounded-2xl border border-edge bg-panel p-8 shadow-sm">
+          <p className="font-mono text-xs font-semibold tracking-widest text-link uppercase">
+            PRIVATE ROOM
+          </p>
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-copy">
+            Enter room password
+          </h1>
+          <p className="mt-2 flex items-center gap-2 text-sm text-secondary">
+            <span>Room</span>
+            <span className={pillClass}>{roomId}</span>
           </p>
 
-          <form onSubmit={(e) => void handleGateSubmit(e)} className="room-form">
-            <label htmlFor="gate-name">Your name</label>
-            <input
-              id="gate-name"
-              autoComplete="name"
-              maxLength={60}
-              placeholder="e.g. Alex"
-              value={gateName}
-              onChange={(event) => {
-                setGateName(event.target.value);
-                setGateError("");
-              }}
-            />
+          <form onSubmit={(e) => void handleGateSubmit(e)} className="mt-6 space-y-4">
+            <div>
+              <label
+                htmlFor="gate-name"
+                className="mb-1.5 block text-xs font-semibold tracking-wide text-secondary uppercase"
+              >
+                Your name
+              </label>
+              <input
+                id="gate-name"
+                autoComplete="name"
+                maxLength={60}
+                placeholder="e.g. Alex"
+                value={gateName}
+                onChange={(event) => {
+                  setGateName(event.target.value);
+                  setGateError("");
+                }}
+                className="w-full rounded-xl border border-edge bg-panel px-3.5 py-2.5 text-sm text-copy placeholder:text-secondary focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none"
+              />
+            </div>
 
-            <label htmlFor="gate-password">Room password</label>
-            <input
-              id="gate-password"
-              type="password"
-              autoComplete="current-password"
-              maxLength={128}
-              placeholder="Enter password shared by host"
-              value={gatePassword}
-              onChange={(event) => {
-                setGatePassword(event.target.value);
-                setGateError("");
-              }}
-            />
+            <div>
+              <label
+                htmlFor="gate-password"
+                className="mb-1.5 block text-xs font-semibold tracking-wide text-secondary uppercase"
+              >
+                Room password
+              </label>
+              <input
+                id="gate-password"
+                type="password"
+                autoComplete="current-password"
+                maxLength={128}
+                placeholder="Enter password shared by host"
+                value={gatePassword}
+                onChange={(event) => {
+                  setGatePassword(event.target.value);
+                  setGateError("");
+                }}
+                className="w-full rounded-xl border border-edge bg-panel px-3.5 py-2.5 text-sm text-copy placeholder:text-secondary focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none"
+              />
+            </div>
 
             <button
               type="submit"
-              className="primary-button"
+              className={`${primaryBtnClass} mt-2 w-full`}
               disabled={gateSubmitting}
             >
               {gateSubmitting ? "Verifying…" : "Join interview"}
             </button>
 
             {gateError && (
-              <p className="error-message" role="alert">
+              <p
+                role="alert"
+                className="rounded-lg border border-alert-edge bg-alert-surface px-3.5 py-2.5 text-xs font-medium text-alert"
+              >
                 {gateError}
               </p>
             )}
@@ -1455,28 +1495,33 @@ export default function RoomPage() {
   }
 
   if (authPhase === "authorized" && !isFullscreenActive) {
+    const thresholdMet =
+      currentVolume > MIC_VOLUME_THRESHOLD || peakVolume > MIC_VOLUME_THRESHOLD;
+
     return (
-      <main className="landing">
-        <section className="panel landing-panel fullscreen-gate">
-          <p className="eyebrow">SESSION SETUP & INTEGRITY</p>
-          <h1>Camera, Mic & Voice Check</h1>
-          <p className="muted">
-            Welcome, <strong>{name}</strong>. Before beginning the session, enable your devices and verify your microphone volume.
+      <main className="relative flex min-h-screen items-center justify-center bg-canvas px-6 py-12 text-copy">
+        <div className="fixed top-5 right-5 z-20">
+          <ThemeSwitch />
+        </div>
+        <section className="w-full max-w-xl rounded-2xl border border-edge bg-panel p-8 shadow-sm">
+          <p className="font-mono text-xs font-semibold tracking-widest text-link uppercase">
+            SESSION SETUP &amp; INTEGRITY
+          </p>
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-copy">
+            Camera, Mic &amp; Voice Check
+          </h1>
+          <p className="mt-2 text-sm leading-relaxed text-secondary">
+            Welcome, <strong className="font-semibold text-copy">{name}</strong>. Before
+            beginning the session, enable your devices and verify your microphone volume.
           </p>
 
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "8px",
-              marginTop: "12px",
-            }}
-          >
-            <span className="room-id-pill">Session ID: {roomId}</span>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-edge bg-tint px-3.5 py-2.5">
+            <span className="font-mono text-xs font-medium text-secondary">
+              Session ID: {roomId}
+            </span>
             <button
               type="button"
-              className="secondary-button compact"
+              className={`${secondaryBtnClass} px-3 py-1.5 text-xs`}
               onClick={() => void copySessionId()}
             >
               {sessionIdCopied ? "Copied!" : "Copy Session ID"}
@@ -1484,109 +1529,122 @@ export default function RoomPage() {
           </div>
 
           {localStream && (
-            <div style={{ margin: "16px 0", textAlign: "center" }}>
-              <div
-                style={{
-                  width: "100%",
-                  height: "160px",
-                  borderRadius: "8px",
-                  overflow: "hidden",
-                  background: "#000",
-                  border: "1px solid #303136",
-                }}
-              >
+            <div className="my-5 space-y-4">
+              <div className="h-44 w-full overflow-hidden rounded-xl border border-edge bg-zinc-950">
                 <PreviewVideo stream={localStream} />
               </div>
 
               {/* Mic Volume Threshold Check */}
-              <div className="mic-check-box">
-                <div className="mic-check-header">
-                  <span>🎙️ Mic Check (&gt; {MIC_VOLUME_THRESHOLD}% Volume)</span>
+              <div className="rounded-xl border border-edge bg-tint p-4">
+                <div className="flex items-center justify-between text-xs font-semibold">
+                  <span className="text-copy">
+                    Mic Check (&gt; {MIC_VOLUME_THRESHOLD}% Volume)
+                  </span>
                   <span
-                    style={{
-                      color: currentVolume > MIC_VOLUME_THRESHOLD ? "#22c55e" : "#a4a6ad",
-                      fontWeight: 700,
-                    }}
+                    className={`font-mono ${
+                      currentVolume > MIC_VOLUME_THRESHOLD
+                        ? "text-link"
+                        : "text-secondary"
+                    }`}
                   >
                     {currentVolume}%
                   </span>
                 </div>
 
-                <div className="volume-meter-wrapper">
+                <div className="relative mt-2.5 h-2.5 w-full overflow-hidden rounded-full border border-edge bg-panel">
                   <div
-                    className={`volume-meter-fill ${currentVolume > MIC_VOLUME_THRESHOLD || peakVolume > MIC_VOLUME_THRESHOLD ? "threshold-reached" : ""}`}
+                    className={`h-full transition-all duration-75 ${
+                      thresholdMet ? "bg-blue-600" : "bg-amber-500"
+                    }`}
                     style={{ width: `${Math.min(100, currentVolume)}%` }}
                   />
                   <div
-                    className="volume-threshold-line"
+                    className="absolute top-0 bottom-0 w-0.5 bg-zinc-900"
+                    style={{ left: `${MIC_VOLUME_THRESHOLD}%` }}
                     title={`Above ${MIC_VOLUME_THRESHOLD}% Threshold`}
                   />
-                  <span className="volume-threshold-label">{MIC_VOLUME_THRESHOLD}% Target</span>
                 </div>
 
-                <div className="mic-check-status-row">
+                <div className="mt-2 flex items-center justify-between font-mono text-[11px] text-secondary">
                   <span>Current: {currentVolume}%</span>
+                  <span>Target: &gt;{MIC_VOLUME_THRESHOLD}%</span>
                   <span>Peak: {peakVolume}%</span>
                 </div>
 
-                <div className="mic-check-items">
-                  <div className={`mic-check-item ${micCheckPassed ? "done" : ""}`}>
-                    <span>{micCheckPassed ? "✅" : "⭕"}</span>
-                    <span>
-                      {micCheckPassed
-                        ? `Mic volume verified (Peak: ${peakVolume}% > ${MIC_VOLUME_THRESHOLD}%)`
-                        : `Speak into your mic above ${MIC_VOLUME_THRESHOLD}% volume (Peak: ${peakVolume}%)`}
-                    </span>
-                  </div>
+                <div className="mt-3 flex items-center gap-2 text-xs font-medium">
+                  {micCheckPassed ? (
+                    <Check size={15} className="shrink-0 text-link" />
+                  ) : (
+                    <Circle size={15} className="shrink-0 text-alert" />
+                  )}
+                  <span className={micCheckPassed ? "text-copy" : "text-secondary"}>
+                    {micCheckPassed
+                      ? `Mic volume verified (Peak: ${peakVolume}% > ${MIC_VOLUME_THRESHOLD}%)`
+                      : `Speak into your mic above ${MIC_VOLUME_THRESHOLD}% volume (Peak: ${peakVolume}%)`}
+                  </span>
                 </div>
 
                 {micCheckPassed && (
-                  <p
-                    style={{
-                      color: "#86efac",
-                      fontSize: "12px",
-                      marginTop: "10px",
-                      fontWeight: 600,
-                    }}
-                  >
-                    🎉 Microphone verified! You may now enter fullscreen and begin.
+                  <p className="mt-2 text-xs font-semibold text-link">
+                    Microphone verified! You may now enter fullscreen and begin.
                   </p>
                 )}
               </div>
             </div>
           )}
 
-          <div className="fullscreen-warning-box">
+          <div className="mt-4 rounded-xl border border-edge bg-tint p-4 text-xs text-secondary">
             {isInterviewer ? (
               <>
-                <p><strong>Interviewer Mode:</strong></p>
-                <ul>
+                <p className="font-semibold text-copy">Interviewer Mode:</p>
+                <ul className="mt-2 list-disc space-y-1.5 pl-4 leading-relaxed">
                   <li>
-                    <strong>Host Controls:</strong> Fullscreen, clipboard, and tab-switch restrictions are not enforced on your side.
+                    <strong className="font-semibold text-copy">Host Controls:</strong>{" "}
+                    Fullscreen, clipboard, and tab-switch restrictions are not enforced on your
+                    side.
                   </li>
                   <li>
-                    <strong>Live Activity Monitoring:</strong> You will see real-time interviewee event logs (Alt+Tab, fullscreen exits, time outside fullscreen, and copy/paste attempts) inside the room sidebar.
+                    <strong className="font-semibold text-copy">
+                      Live Activity Monitoring:
+                    </strong>{" "}
+                    You will see real-time interviewee event logs (Alt+Tab, fullscreen exits, time
+                    outside fullscreen, and copy/paste attempts) inside the room sidebar.
                   </li>
                 </ul>
               </>
             ) : (
               <>
-                <p><strong>Session Rules:</strong></p>
-                <ul>
+                <p className="font-semibold text-copy">Session Rules:</p>
+                <ul className="mt-2 list-disc space-y-1.5 pl-4 leading-relaxed">
                   <li>
-                    <strong>Camera &amp; Mic Locked:</strong> Your camera and microphone will remain active continuously. There is no option to mute or disable them.
+                    <strong className="font-semibold text-copy">
+                      Camera &amp; Mic Locked:
+                    </strong>{" "}
+                    Your camera and microphone will remain active continuously. There is no option
+                    to mute or disable them.
                   </li>
                   <li>
-                    <strong>Strict Fullscreen:</strong> Exiting fullscreen will prompt you to re-enter fullscreen to continue.
+                    <strong className="font-semibold text-copy">Strict Fullscreen:</strong>{" "}
+                    Exiting fullscreen will prompt you to re-enter fullscreen to continue.
                   </li>
                   <li>
-                    <strong>Room Clipboard:</strong> Copy, cut, and paste within the room. Text from other apps or tabs cannot be pasted here.
+                    <strong className="font-semibold text-copy">Room Clipboard:</strong> Copy,
+                    cut, and paste within the room. Text from other apps or tabs cannot be pasted
+                    here.
                   </li>
                   <li>
-                    <strong>Activity after an event:</strong> After a detected tab switch or blocked paste, the report records editor line changes and code run times for up to one minute.
+                    <strong className="font-semibold text-copy">
+                      Activity after an event:
+                    </strong>{" "}
+                    After a detected tab switch or blocked paste, the report records editor line
+                    changes and code run times for up to one minute.
                   </li>
                   <li>
-                    <strong>No Alt+Tab / Window Switching:</strong> System keyboard lock (in Chrome/Edge) intercepts Alt+Tab, and switching away from this window pauses the session.
+                    <strong className="font-semibold text-copy">
+                      No Alt+Tab / Window Switching:
+                    </strong>{" "}
+                    System keyboard lock (in Chrome/Edge) intercepts Alt+Tab, and switching away
+                    from this window pauses the session.
                   </li>
                 </ul>
               </>
@@ -1594,27 +1652,29 @@ export default function RoomPage() {
           </div>
 
           {gateError && (
-            <p className="error-message" role="alert" style={{ marginTop: "12px" }}>
+            <p
+              role="alert"
+              className="mt-4 rounded-lg border border-alert-edge bg-alert-surface px-3.5 py-2.5 text-xs font-medium text-alert"
+            >
               {gateError}
             </p>
           )}
 
           <button
             type="button"
-            className="primary-button"
-            style={{ width: "100%", marginTop: "20px" }}
+            className={`${primaryBtnClass} mt-6 w-full`}
             disabled={enablingMedia || (Boolean(localStream) && !micCheckPassed)}
             onClick={() => void startSessionWithMediaAndFullscreen()}
           >
             {enablingMedia
               ? "Activating devices…"
               : !localStream
-              ? "1. Enable Camera & Mic"
-              : !micCheckPassed
-              ? `Speak into mic (Peak: ${peakVolume}% / >${MIC_VOLUME_THRESHOLD}%)`
-              : isInterviewer
-              ? "2. Enter Interview Room"
-              : "2. Enter Fullscreen & Begin Session"}
+                ? "1. Enable Camera & Mic"
+                : !micCheckPassed
+                  ? `Speak into mic (Peak: ${peakVolume}% / >${MIC_VOLUME_THRESHOLD}%)`
+                  : isInterviewer
+                    ? "2. Enter Interview Room"
+                    : "2. Enter Fullscreen & Begin Session"}
           </button>
         </section>
       </main>
@@ -1622,25 +1682,40 @@ export default function RoomPage() {
   }
 
   return (
-    <main className="workspace-page">
-      <header className="workspace-header">
-        <div className="workspace-title">
-          <p className="eyebrow">INTERVIEW ROOM</p>
-          <div className="workspace-heading-row">
-            <h1>{name}&apos;s session</h1>
-            <span className="room-id-pill">Room: {roomId}</span>
-            {remainingLabel && (
-              <span className="room-id-pill">{remainingLabel}</span>
-            )}
+    <main className="min-h-screen bg-canvas text-copy">
+      <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-4 border-b border-edge bg-panel/95 px-6 py-3.5 backdrop-blur-xs">
+        <div>
+          <p className="font-mono text-[11px] font-semibold tracking-widest text-link uppercase">
+            INTERVIEW ROOM
+          </p>
+          <div className="mt-0.5 flex flex-wrap items-center gap-2.5">
+            <h1 className="text-lg font-bold tracking-tight text-copy">
+              {name}&apos;s session
+            </h1>
+            <span className={pillClass}>Room: {roomId}</span>
+            {remainingLabel && <span className={pillClass}>{remainingLabel}</span>}
           </div>
         </div>
 
-        <div className="header-actions">
-          <span className={`status-pill ${status === "Connected" ? "connected" : ""}`}>
+        <div className="flex flex-wrap items-center gap-2">
+          <ThemeSwitch />
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-xs font-medium ${
+              status === "Connected"
+                ? "border-edge bg-tint text-link"
+                : "border-edge bg-tint text-secondary"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                status === "Connected" ? "bg-blue-600" : "bg-amber-500"
+              }`}
+            />
             {status}
           </span>
+
           <span
-            className="integrity-active-pill"
+            className="inline-flex items-center rounded-full border border-edge bg-tint px-3 py-1 text-xs font-medium text-secondary"
             title={
               isInterviewer
                 ? "Interviewer Host: Viewing live interviewee activity logs"
@@ -1650,28 +1725,31 @@ export default function RoomPage() {
             }
           >
             {isInterviewer
-              ? "👁️ Interviewer (Host)"
+              ? "Interviewer (Host)"
               : keyboardLockState === "locked"
-                ? "🔒 Strict Integrity + Alt+Tab Lock"
-                : "🔒 Strict Integrity (Switch Guard)"}
+                ? "Strict Integrity + Alt+Tab Lock"
+                : "Strict Integrity (Switch Guard)"}
           </span>
+
           <button
             type="button"
-            className="secondary-button compact"
+            className={`${secondaryBtnClass} px-3 py-1.5 text-xs`}
             onClick={() => void copySessionId()}
           >
             {sessionIdCopied ? "Copied!" : "Copy Session ID"}
           </button>
+
           <button
             type="button"
-            className="secondary-button compact"
+            className={`${secondaryBtnClass} px-3 py-1.5 text-xs`}
             onClick={leaveRoom}
           >
             Leave
           </button>
+
           <button
             type="button"
-            className="danger-button compact"
+            className="inline-flex items-center justify-center rounded-full bg-danger px-3.5 py-1.5 text-xs font-semibold text-white transition hover:brightness-90 disabled:cursor-not-allowed disabled:opacity-45"
             disabled={endingSession}
             onClick={() => void endSession()}
           >
@@ -1681,24 +1759,34 @@ export default function RoomPage() {
       </header>
 
       {error && (
-        <p className="banner-message error" role="alert">
+        <p
+          role="alert"
+          className="border-b border-alert-edge bg-alert-surface px-6 py-2.5 text-xs font-medium text-alert"
+        >
           {error}
         </p>
       )}
       {!error && notice && (
-        <p className="banner-message info" role="status">
+        <p
+          role="status"
+          className="border-b border-edge bg-tint px-6 py-2.5 text-xs font-medium text-copy"
+        >
           {notice}
         </p>
       )}
 
-      <InterviewRecordingControls
-        recording={recording} isInterviewer={isInterviewer}
-        peerId={recordingPeer?.id ?? null} localStream={localStream}
-        remoteStream={recordingPeer ? (remoteStreams[recordingPeer.id] ?? null) : null}
-      />
+      <div className="px-6 pt-4">
+        <InterviewRecordingControls
+          recording={recording}
+          isInterviewer={isInterviewer}
+          peerId={recordingPeer?.id ?? null}
+          localStream={localStream}
+          remoteStream={recordingPeer ? (remoteStreams[recordingPeer.id] ?? null) : null}
+        />
+      </div>
 
-      <div className="workspace-grid">
-        <div className="ide-column">
+      <div className="grid grid-cols-1 gap-5 p-6 lg:grid-cols-[1fr_320px]">
+        <div className="flex min-w-0 flex-col gap-5">
           <CollaborativeEditor
             doc={yjsSession?.doc ?? null}
             awareness={yjsSession?.awareness ?? null}
@@ -1723,8 +1811,11 @@ export default function RoomPage() {
           />
         </div>
 
-        <aside className="media-sidebar" aria-label="Video call and controls">
-          <div className="sidebar-video-list">
+        <aside
+          aria-label="Video call and controls"
+          className="flex flex-col justify-between gap-4 rounded-2xl border border-edge bg-tint p-4"
+        >
+          <div className="space-y-3">
             <VideoTile stream={localStream} label={`${name} (you)`} muted />
             {participants
               .filter((participant) => participant.id !== myId)
@@ -1736,149 +1827,169 @@ export default function RoomPage() {
                 />
               ))}
             {participants.filter((participant) => participant.id !== myId).length === 0 && (
-              <div className="waiting-peer-card">
-                <p className="muted">Waiting for the other participant to join…</p>
+              <div className="flex min-h-[120px] items-center justify-center rounded-xl border border-dashed border-edge bg-panel p-4 text-center">
+                <p className="text-xs text-secondary">
+                  Waiting for the other participant to join…
+                </p>
               </div>
             )}
           </div>
 
-          <footer className="sidebar-controls">
-            {isInterviewer && (() => {
-              const latestClipboardEvent = recentEvents.find(
-                (ev) => ev.eventType === "copy_paste",
-              );
-              const latestClipText =
-                typeof latestClipboardEvent?.metadata?.text === "string"
-                  ? latestClipboardEvent.metadata.text
-                  : "";
-              const latestClipAction = String(
-                latestClipboardEvent?.metadata?.action || "clipboard",
-              ).toUpperCase();
-              const latestClipLen =
-                typeof latestClipboardEvent?.metadata?.textLength === "number"
-                  ? latestClipboardEvent.metadata.textLength
-                  : latestClipText.length;
+          <footer className="space-y-3 border-t border-edge pt-3">
+            {isInterviewer &&
+              (() => {
+                const latestClipboardEvent = recentEvents.find(
+                  (ev) => ev.eventType === "copy_paste",
+                );
+                const latestClipText =
+                  typeof latestClipboardEvent?.metadata?.text === "string"
+                    ? latestClipboardEvent.metadata.text
+                    : "";
+                const latestClipAction = String(
+                  latestClipboardEvent?.metadata?.action || "clipboard",
+                ).toUpperCase();
+                const latestClipLen =
+                  typeof latestClipboardEvent?.metadata?.textLength === "number"
+                    ? latestClipboardEvent.metadata.textLength
+                    : latestClipText.length;
 
-              return (
-                <div className="integrity-summary-card">
-                  <div className="integrity-card-header">
-                    <span>Interviewee Event Log</span>
-                    <button
-                      type="button"
-                      className="integrity-toggle-btn"
-                      onClick={() => setShowEventTimeline((v) => !v)}
-                    >
-                      {showEventTimeline
-                        ? "Hide Log"
-                        : `Log (${roomSummary?.events.length ?? 0})`}
-                    </button>
-                  </div>
-                  {isIntervieweeOutsideFullscreen && (
-                    <p className="error-message" style={{ margin: 0, fontSize: "11px" }}>
-                      Interviewee is currently outside fullscreen
-                    </p>
-                  )}
-                  <div className="integrity-metrics-grid">
-                    <div className="integrity-metric-item">
-                      <span className="integrity-metric-label">Alt+Tab</span>
-                      <strong className="integrity-metric-value">
-                        {observedTotals.altTabCount}
-                      </strong>
+                return (
+                  <div className="rounded-xl border border-edge bg-panel p-3.5 shadow-2xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-copy">
+                        Interviewee Event Log
+                      </span>
+                      <button
+                        type="button"
+                        className="rounded-md border border-edge bg-tint px-2 py-1 font-mono text-[11px] font-medium text-secondary transition hover:bg-tint"
+                        onClick={() => setShowEventTimeline((v) => !v)}
+                      >
+                        {showEventTimeline
+                          ? "Hide Log"
+                          : `Log (${roomSummary?.events.length ?? 0})`}
+                      </button>
                     </div>
-                    <div className="integrity-metric-item">
-                      <span className="integrity-metric-label">FS Exits</span>
-                      <strong className="integrity-metric-value">
-                        {observedTotals.fullscreenExitCount}
-                      </strong>
-                    </div>
-                    <div className="integrity-metric-item">
-                      <span className="integrity-metric-label">Outside FS</span>
-                      <strong className="integrity-metric-value">
-                        {observedTotals.fullscreenExitSeconds}s
-                      </strong>
-                    </div>
-                    <div className="integrity-metric-item">
-                      <span className="integrity-metric-label">Copy / Paste</span>
-                      <strong className="integrity-metric-value">
-                        {observedTotals.copyPasteCount}
-                      </strong>
-                    </div>
-                  </div>
 
-                  {latestClipboardEvent && (
-                    <div className="integrity-clipboard-entry">
-                      <div className="integrity-clipboard-meta">
-                        <span>
-                          Latest {latestClipAction} ({latestClipLen} chars
-                          {latestClipboardEvent.metadata?.truncated
-                            ? ", truncated"
-                            : ""}
-                          )
+                    {isIntervieweeOutsideFullscreen && (
+                      <p className="mt-2 rounded-md border border-alert-edge bg-alert-surface px-2.5 py-1.5 text-[11px] font-medium text-alert">
+                        Interviewee is currently outside fullscreen
+                      </p>
+                    )}
+
+                    <div className="mt-3 grid grid-cols-2 gap-2">
+                      <div className="rounded-lg border border-edge bg-tint p-2">
+                        <span className="block text-[10px] font-medium text-secondary">
+                          Alt+Tab
                         </span>
-                        <span className="integrity-timeline-time">
-                          {new Date(
-                            latestClipboardEvent.createdAt,
-                          ).toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                            second: "2-digit",
-                          })}
-                        </span>
+                        <strong className="font-mono text-sm text-copy">
+                          {observedTotals.altTabCount}
+                        </strong>
                       </div>
-                      <pre className="integrity-clipboard-pre">
-                        {latestClipText || "(empty / no text payload)"}
-                      </pre>
+                      <div className="rounded-lg border border-edge bg-tint p-2">
+                        <span className="block text-[10px] font-medium text-secondary">
+                          FS Exits
+                        </span>
+                        <strong className="font-mono text-sm text-copy">
+                          {observedTotals.fullscreenExitCount}
+                        </strong>
+                      </div>
+                      <div className="rounded-lg border border-edge bg-tint p-2">
+                        <span className="block text-[10px] font-medium text-secondary">
+                          Outside FS
+                        </span>
+                        <strong className="font-mono text-sm text-copy">
+                          {observedTotals.fullscreenExitSeconds}s
+                        </strong>
+                      </div>
+                      <div className="rounded-lg border border-edge bg-tint p-2">
+                        <span className="block text-[10px] font-medium text-secondary">
+                          Copy / Paste
+                        </span>
+                        <strong className="font-mono text-sm text-copy">
+                          {observedTotals.copyPasteCount}
+                        </strong>
+                      </div>
                     </div>
-                  )}
 
-                  {showEventTimeline && (
-                    <div className="integrity-timeline">
-                      {recentEvents.length === 0 ? (
-                        <p className="muted" style={{ fontSize: "11px", margin: 0 }}>
-                          No interviewee events logged yet.
-                        </p>
-                      ) : (
-                        recentEvents.slice(0, 12).map((ev) => {
-                          const clipText =
-                            ev.eventType === "copy_paste" &&
-                            typeof ev.metadata?.text === "string"
-                              ? ev.metadata.text
-                              : "";
-                          return (
-                            <div key={ev.id} className="integrity-timeline-item">
-                              <div className="integrity-timeline-row">
-                                <span className="integrity-timeline-label">
-                                  <strong>{ev.participantName}:</strong>{" "}
-                                  {formatEventLabel(ev)}
-                                </span>
-                                <span className="integrity-timeline-time">
-                                  {new Date(ev.createdAt).toLocaleTimeString([], {
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                    second: "2-digit",
-                                  })}
-                                </span>
+                    {latestClipboardEvent && (
+                      <div className="mt-3 rounded-lg border border-edge bg-tint p-2.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-medium text-secondary">
+                            Latest {latestClipAction} ({latestClipLen} chars
+                            {latestClipboardEvent.metadata?.truncated
+                              ? ", truncated"
+                              : ""}
+                            )
+                          </span>
+                          <span className="font-mono text-[10px] text-secondary">
+                            {new Date(
+                              latestClipboardEvent.createdAt,
+                            ).toLocaleTimeString([], {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              second: "2-digit",
+                            })}
+                          </span>
+                        </div>
+                        <pre className="mt-1.5 max-h-24 overflow-auto rounded border border-edge bg-panel p-2 font-mono text-[11px] text-copy">
+                          {latestClipText || "(empty / no text payload)"}
+                        </pre>
+                      </div>
+                    )}
+
+                    {showEventTimeline && (
+                      <div className="mt-3 max-h-60 space-y-2 overflow-y-auto border-t border-edge pt-2.5">
+                        {recentEvents.length === 0 ? (
+                          <p className="text-[11px] text-secondary">
+                            No interviewee events logged yet.
+                          </p>
+                        ) : (
+                          recentEvents.slice(0, 12).map((ev) => {
+                            const clipText =
+                              ev.eventType === "copy_paste" &&
+                              typeof ev.metadata?.text === "string"
+                                ? ev.metadata.text
+                                : "";
+                            return (
+                              <div
+                                key={ev.id}
+                                className="rounded-lg border border-edge bg-tint p-2"
+                              >
+                                <div className="flex items-start justify-between gap-2 text-[11px]">
+                                  <span className="text-secondary">
+                                    <strong className="font-semibold text-copy">
+                                      {ev.participantName}:
+                                    </strong>{" "}
+                                    {formatEventLabel(ev)}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[10px] text-secondary">
+                                    {new Date(ev.createdAt).toLocaleTimeString([], {
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                      second: "2-digit",
+                                    })}
+                                  </span>
+                                </div>
+                                {clipText && (
+                                  <pre className="mt-1.5 overflow-x-auto rounded border border-edge bg-panel p-1.5 font-mono text-[10px] text-copy">
+                                    {clipText}
+                                  </pre>
+                                )}
                               </div>
-                              {clipText && (
-                                <pre className="integrity-clipboard-pre compact">
-                                  {clipText}
-                                </pre>
-                              )}
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
             <div
-              className="media-enforced-indicator"
+              className="flex items-center gap-2 rounded-xl border border-edge bg-panel px-3 py-2 text-xs font-medium text-secondary"
               title="Camera and microphone are strictly enforced for interview integrity and cannot be disabled"
             >
-              <span className="media-status-dot" />
+              <span className="h-2 w-2 shrink-0 rounded-full bg-blue-600" />
               <span>Camera &amp; Mic Active (Locked)</span>
             </div>
           </footer>
@@ -1886,30 +1997,26 @@ export default function RoomPage() {
       </div>
 
       {!isInterviewer && (showFullscreenOverlay || showFocusLossOverlay) && (
-        <div className="fullscreen-overlay-backdrop">
-          <div className="panel fullscreen-overlay-card">
-            <p
-              className="eyebrow"
-              style={{ color: showFocusLossOverlay ? "#ef4444" : "#f59e0b" }}
-            >
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 px-6 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-edge bg-panel p-7 shadow-xl">
+            <p className="font-mono text-xs font-semibold tracking-widest text-alert uppercase">
               {showFocusLossOverlay
                 ? "WINDOW / TAB SWITCH BLOCKED"
                 : "FULLSCREEN REQUIRED"}
             </p>
-            <h2 style={{ margin: "10px 0 8px", fontSize: "22px" }}>
+            <h2 className="mt-2 text-xl font-bold tracking-tight text-copy">
               {showFocusLossOverlay
                 ? "Focus Left Interview Window"
                 : "Fullscreen Exited"}
             </h2>
-            <p className="muted" style={{ fontSize: "14px", lineHeight: "1.5" }}>
+            <p className="mt-2 text-sm leading-relaxed text-secondary">
               {showFocusLossOverlay
                 ? "Alt+Tab and switching to other tabs or applications are not allowed during the interview. Return to fullscreen to continue."
                 : "You have exited fullscreen mode. Please re-enter fullscreen to continue your interview."}
             </p>
             <button
               type="button"
-              className="primary-button"
-              style={{ width: "100%", marginTop: "18px" }}
+              className={`${primaryBtnClass} mt-5 w-full`}
               onClick={() => void reenterFullscreen()}
             >
               {showFocusLossOverlay
@@ -1938,12 +2045,7 @@ function PreviewVideo({ stream }: { stream: MediaStream }) {
       autoPlay
       playsInline
       muted
-      style={{
-        width: "100%",
-        height: "100%",
-        objectFit: "cover",
-        transform: "scaleX(-1)",
-      }}
+      className="h-full w-full -scale-x-100 object-cover"
     />
   );
 }
@@ -1965,15 +2067,29 @@ function VideoTile({
     }
   }, [stream]);
 
+  const hasLiveVideo = Boolean(
+    stream
+      ?.getVideoTracks()
+      .some((track) => track.readyState === "live" && track.enabled),
+  );
+
   return (
-    <article className="video-tile">
-      <video ref={videoRef} autoPlay playsInline muted={muted} />
-      {!stream
-        ?.getVideoTracks()
-        .some((track) => track.readyState === "live" && track.enabled) && (
-        <div className="video-placeholder">{label}</div>
+    <article className="relative aspect-video w-full overflow-hidden rounded-xl border border-edge bg-zinc-900">
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted={muted}
+        className={`h-full w-full object-cover ${hasLiveVideo ? "block" : "hidden"}`}
+      />
+      {!hasLiveVideo && (
+        <div className="flex h-full w-full items-center justify-center bg-tint px-4 text-center text-xs font-medium text-secondary">
+          {label}
+        </div>
       )}
-      <span className="video-label">{label}</span>
+      <span className="absolute bottom-2.5 left-2.5 rounded-full border border-edge/90 bg-panel/95 px-2.5 py-0.5 text-xs font-semibold text-copy shadow-2xs backdrop-blur-xs">
+        {label}
+      </span>
     </article>
   );
 }

@@ -1,6 +1,9 @@
 "use client";
 
+import { useDarkMode } from "@/components/ThemeSwitch";
+import { registerEditorThemes } from "@/lib/editor-theme";
 import Editor, { loader } from "@monaco-editor/react";
+import ThemeSwitch from "@/components/ThemeSwitch";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -120,6 +123,7 @@ export default function SessionReportPage() {
 }
 
 function SessionReportView({ roomId }: { roomId: string }) {
+  const dark = useDarkMode();
   const [state, setState] = useState<ReportState>(null);
 
   useEffect(() => {
@@ -156,7 +160,7 @@ function SessionReportView({ roomId }: { roomId: string }) {
 
   return (
     <main className={styles.report}>
-      <Link className={styles.back} href={"/room/" + encodeURIComponent(roomId)}>← Back to room</Link>
+      <div className="report-navigation"><Link className={styles.back} href={"/room/" + encodeURIComponent(roomId)}>← Back to room</Link><ThemeSwitch /></div>
       <header className={styles.header}>
         <div>
           <h1>Session report</h1>
@@ -244,8 +248,9 @@ function SessionReportView({ roomId }: { roomId: string }) {
                     height={Math.min(560, Math.max(160, report.codeSnapshot.split("\n").length * 20 + 24))}
                     language={language?.monacoLanguage ?? "plaintext"}
                     value={report.codeSnapshot}
-                    theme="vs-dark"
-                    options={{ readOnly: true, domReadOnly: true, minimap: { enabled: false }, scrollBeyondLastLine: false, wordWrap: "on", ariaLabel: "Final code snapshot" }}
+                    theme={dark ? "room-dark" : "room-light"}
+                    beforeMount={registerEditorThemes}
+                    options={{ fontFamily: '"IBM Plex Mono", Consolas, monospace', readOnly: true, domReadOnly: true, minimap: { enabled: false }, scrollBeyondLastLine: false, wordWrap: "on", ariaLabel: "Final code snapshot" }}
                     loading={<pre className={styles.code}>{report.codeSnapshot}</pre>}
                   />
                 </div>

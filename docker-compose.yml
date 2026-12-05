@@ -6,13 +6,31 @@ services:
       - .env.local
     environment:
       NODE_ENV: production
+      MONGODB_URI: mongodb://mongo:27017/interview_room
       SIGNALING_PORT: 3001
       DATABASE_PATH: /app/data/interview-room.db
     volumes:
       - interview_data:/app/data
+    networks: [default, database]
+    depends_on:
+      mongo:
+        condition: service_healthy
     expose:
       - "3000"
       - "3001"
+
+  mongo:
+    image: mongo:8.0
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand({ ping: 1 }).ok ? 0 : 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - database
 
   caddy:
     image: caddy:2-alpine
@@ -34,7 +52,12 @@ services:
     volumes:
       - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
 
+networks:
+  database:
+    internal: true
+
 volumes:
+  mongo_data:
   interview_data:
   caddy_data:
   caddy_config:

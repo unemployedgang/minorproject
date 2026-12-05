@@ -5,7 +5,7 @@
 }
 
 .back {
-  color: #9cc7ff;
+  color: var(--accent);
 }
 
 .header {
@@ -19,11 +19,12 @@
 
 .header h1 {
   margin: 0;
-  font-size: clamp(1.8rem, 5vw, 2.5rem);
+  font: 400 clamp(2.75rem, 6vw, 4rem)/1.05 var(--display);
+  letter-spacing: -.035em;
 }
 
 .muted {
-  color: #b6bbc4;
+  color: var(--muted);
   line-height: 1.5;
 }
 
@@ -40,29 +41,30 @@
 
 .actions button,
 .timelineToggle {
-  border: 1px solid #485670;
+  border: 1px solid var(--line);
   border-radius: 8px;
   padding: 8px 12px;
-  background: #252d3b;
-  color: #f5f5f5;
+  background: var(--subtle);
+  color: var(--ink);
 }
 
 .actions button:hover,
 .timelineToggle:hover {
-  background: #38455b;
+  background: var(--accent);
+  color: var(--surface);
 }
 
 .panel {
   margin-bottom: 16px;
-  padding: 20px;
-  border: 1px solid #303442;
-  border-radius: 12px;
-  background: #191b21;
+  padding: clamp(16px, 3vw, 32px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
 }
 
 .panel h2 {
   margin: 0 0 14px;
-  font-size: 1.18rem;
+  font: 400 1.8rem/1.15 var(--display);
 }
 
 .details,
@@ -76,14 +78,14 @@
 .details div,
 .metrics div {
   padding: 12px;
-  border: 1px solid #333847;
+  border: 1px solid var(--line);
   border-radius: 8px;
   overflow-wrap: anywhere;
 }
 
 .details dt,
 .metrics dt {
-  color: #b6bbc4;
+  color: var(--muted);
   font-size: 0.87rem;
 }
 
@@ -93,8 +95,14 @@
 }
 
 .metrics dd {
+  color: var(--accent);
+  font-family: var(--mono);
   font-size: 1.25rem;
   font-weight: 700;
+}
+
+.metrics div {
+  background: var(--subtle);
 }
 
 .participant {
@@ -113,13 +121,13 @@
 
 .tableWrap th,
 .tableWrap td {
-  border-bottom: 1px solid #333847;
+  border-bottom: 1px solid var(--line);
   padding: 9px 12px;
   overflow-wrap: anywhere;
 }
 
 .tableWrap th {
-  color: #b6bbc4;
+  color: var(--muted);
 }
 
 .timelineTime {
@@ -139,7 +147,7 @@
 }
 
 .editor {
-  border: 1px solid #333847;
+  border: 1px solid var(--line);
   border-radius: 8px;
   overflow: hidden;
 }

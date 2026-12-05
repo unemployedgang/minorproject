@@ -1,6 +1,9 @@
 "use client";
 
+import { Play } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useDarkMode } from "@/components/ThemeSwitch";
+import { registerEditorThemes } from "@/lib/editor-theme";
 import Editor, { loader } from "@monaco-editor/react";
 import type * as MonacoNS from "monaco-editor";
 import * as Y from "yjs";
@@ -12,14 +15,14 @@ import { type MonacoApi, YMonacoBinding } from "@/lib/y-monaco-binding";
 loader.config({ paths: { vs: "/monaco/vs" } });
 
 const CURSOR_COLORS = [
-  "#7c7ff5",
-  "#22c55e",
-  "#f59e0b",
-  "#ec4899",
-  "#06b6d4",
-  "#f97316",
-  "#a855f7",
-  "#14b8a6",
+  "#70adff",
+  "#ff9857",
+  "#9accff",
+  "#ffc7a4",
+  "#508de5",
+  "#ffae75",
+  "#bedaff",
+  "#e98b59",
 ];
 
 export function getParticipantColor(clientId: number): string {
@@ -61,6 +64,7 @@ export default function CollaborativeEditor({
   onLanguageChange,
   onRunCode,
 }: CollaborativeEditorProps) {
+  const dark = useDarkMode();
   const editorRef = useRef<MonacoNS.editor.IStandaloneCodeEditor | null>(null);
   const monacoApiRef = useRef<MonacoApi | null>(null);
   const bindingRef = useRef<YMonacoBinding | null>(null);
@@ -313,7 +317,7 @@ export default function CollaborativeEditor({
             disabled={!doc || isRunning}
             title="Run code (Ctrl+Enter / Cmd+Enter)"
           >
-            {isRunning ? "Running…" : "Run Code"}
+            <Play size={13} aria-hidden="true" /> {isRunning ? "Running…" : "Run Code"}
           </button>
         </div>
       </div>
@@ -321,11 +325,12 @@ export default function CollaborativeEditor({
       <div className="monaco-wrapper">
         <Editor
           height="100%"
-          theme="vs-dark"
+          theme={dark ? "room-dark" : "room-light"}
+          beforeMount={registerEditorThemes}
           language={languageConfig.monacoLanguage}
           defaultValue=""
           onMount={handleEditorMount}
-          options={{
+          options={{ fontFamily: '"IBM Plex Mono", Consolas, monospace',
             fontSize: 14,
             lineHeight: 22,
             minimap: { enabled: false },

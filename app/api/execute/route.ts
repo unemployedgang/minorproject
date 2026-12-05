@@ -1,3 +1,4 @@
+import { storeExecution } from "@/server/mongo-report-store";
 import { NextResponse } from "next/server";
 import { executeWithJudge0 } from "@/lib/judge0";
 import { SUPPORTED_LANGUAGES } from "@/lib/languages";
@@ -137,7 +138,7 @@ export async function POST(request: Request) {
     stdin: normalizedStdin,
   });
 
-  logExecution({
+  const run = {
     roomId: auth.roomId,
     ranBy: auth.name,
     language: result.language,
@@ -145,7 +146,12 @@ export async function POST(request: Request) {
     exitCode: result.exitCode,
     timeSec: result.time,
     memoryKb: result.memory,
-  });
+  };
+  try {
+    if (!await storeExecution(run, room.expires_at)) logExecution(run);
+  } catch {
+    return NextResponse.json({ ...result, ranBy: auth.name, error: "The execution result could not be saved." }, { status: 503 });
+  }
 
   return NextResponse.json(
     { ...result, ranBy: auth.name },

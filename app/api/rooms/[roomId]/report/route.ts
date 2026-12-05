@@ -1,3 +1,4 @@
+import { storeParticipant } from "@/server/mongo-report-store";
 import { NextResponse } from "next/server";
 import { extractBearerToken, isAllowedOrigin, verifyRoomToken } from "@/server/auth";
 import {
@@ -38,7 +39,11 @@ export async function GET(request: Request, { params }: ReportContext) {
     return reportResponse({ error: "The report is available after the session ends." }, 409);
   }
 
-  return reportResponse(buildSessionReport({ ...room, status: room.status, endedAt: room.endedAt }, interviewer));
+  try {
+    return reportResponse(await buildSessionReport({ ...room, status: room.status, endedAt: room.endedAt }, interviewer));
+  } catch {
+    return reportResponse({ error: "Report storage is unavailable. Please try again." }, 503);
+  }
 }
 
 export async function POST(request: Request, { params }: ReportContext) {
@@ -52,7 +57,13 @@ export async function POST(request: Request, { params }: ReportContext) {
   const now = Date.now();
   const room = getReportRoom(roomId, now);
   if (!room || room.availableUntil <= now) return reportResponse({ error: "This report is no longer available." }, 404);
-  if (room.status === "active") registerReportParticipant(auth, now);
+  if (room.status === "active") {
+    try {
+      if (!await storeParticipant(auth, room.availableUntil)) registerReportParticipant(auth, now);
+    } catch {
+      return reportResponse({ error: "Participant storage is unavailable. Please try again." }, 503);
+    }
+  }
   if (auth.role !== "interviewer") return reportResponse({ ok: true });
 
   const token = signReportToken(auth, room.availableUntil);

@@ -1,0 +1,36 @@
+@import "@fontsource/dm-sans/latin-400.css";
+@import "@fontsource/dm-sans/latin-600.css";
+@import "@fontsource/instrument-serif/latin-400.css";
+@import "@fontsource/instrument-serif/latin-400-italic.css";
+@import "@fontsource/ibm-plex-mono/latin-400.css";
+
+:root {
+  color-scheme: light;
+  --paper: light-dark(#fff2e4, #101a2c);
+  --surface: light-dark(#fffbf6, #1a2940);
+  --subtle: light-dark(#e7effc, #223651);
+  --line: light-dark(#c8cbd2, #455974);
+  --ink: light-dark(#152743, #f5f2eb);
+  --muted: light-dark(#485870, #beccdf);
+  --accent: light-dark(#184eb5, #95bcff);
+  --accent-fill: light-dark(#ff9952, #ffab69);
+  --warning: light-dark(#a12829, #ffaaa1);
+  --alert-bg: light-dark(#ffe6dd, #42292e);
+  --alert-line: light-dark(#df9d92, #955c60);
+  --danger-fill: light-dark(#af3635, #ad3838);
+  --action-hover: light-dark(#ffae72, #ffbc89);
+  --dot-color: light-dark(#dbcbbd, #34455c);
+  --on-fill: #20243a;
+  --sans: "DM Sans", sans-serif;
+  --display: "Instrument Serif", Georgia, serif;
+  --mono: "IBM Plex Mono", Consolas, monospace;
+  --radius: 8px;
+  --space: 4px;
+  --shadow: 0 8px 28px rgb(19 55 106 / 6%);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
