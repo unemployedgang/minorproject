@@ -3,7 +3,6 @@ const { Server } = require("socket.io");
 const { loadEnv, getAllowedOrigins } = require("./env");
 const { verifyRoomToken, checkRateLimit } = require("./auth");
 const {
-  getDb,
   getRoomById,
   endRoom,
   registerActiveParticipant,
@@ -16,6 +15,7 @@ const {
 } = require("./db");
 const {
   getOrCreateRoom,
+  waitForSnapshot,
   syncSocketOnJoin,
   handleSyncMessage,
   handleAwarenessMessage,
@@ -26,8 +26,7 @@ const {
 } = require("./yjs-rooms");
 
 loadEnv();
-getDb();
-clearAllActiveParticipants();
+
 
 const MAX_PARTICIPANTS = 2;
 const port = Number(process.env.SIGNALING_PORT || 3001);
@@ -45,6 +44,10 @@ const io = new Server(httpServer, {
 const roomParticipants = new Map();
 
 io.use((socket, next) => {
+  authorize(socket, next).catch(next);
+});
+
+async function authorize(socket, next) {
   const token = socket.handshake.auth?.token;
   const auth = verifyRoomToken(token);
   if (!auth) {
@@ -52,7 +55,7 @@ io.use((socket, next) => {
     return;
   }
 
-  const room = getRoomById(auth.roomId);
+  const room = await getRoomById(auth.roomId);
   if (!room || room.status !== "active" || room.expires_at <= Date.now()) {
     next(new Error("This interview room has ended or expired."));
     return;
@@ -60,12 +63,22 @@ io.use((socket, next) => {
 
   socket.data.auth = auth;
   next();
-});
+}
 
 io.on("connection", (socket) => {
   const auth = socket.data.auth;
+  function onAsync(event, handler) {
+    socket.on(event, (...args) => {
+      handler(...args).catch(error => {
+        console.error("Signaling storage operation failed:", error);
+        const acknowledge = args.at(-1);
+        if (typeof acknowledge === "function") acknowledge({ ok: false, error: "Room storage is unavailable." });
+        socket.disconnect(true);
+      });
+    });
+  }
 
-  socket.on("room:join", ({ roomId } = {}, acknowledge = () => {}) => {
+  onAsync("room:join", async ({ roomId } = {}, acknowledge = () => {}) => {
     if (typeof roomId !== "string" || roomId !== auth.roomId) {
       acknowledge({ ok: false, error: "Token is not valid for this room." });
       return;
@@ -76,7 +89,9 @@ io.on("connection", (socket) => {
       return;
     }
 
-    const roomRow = getRoomById(roomId);
+    await waitForSnapshot(roomId);
+    const roomRow = await getRoomById(roomId);
+    if (!socket.connected || socket.data.roomId) return;
     if (!roomRow || roomRow.status !== "active" || roomRow.expires_at <= Date.now()) {
       acknowledge({ ok: false, error: "This interview room has ended or expired." });
       return;
@@ -100,7 +115,6 @@ io.on("connection", (socket) => {
     for (const [existingSocketId, participant] of participants.entries()) {
       if (participant.participantId === auth.participantId) {
         participants.delete(existingSocketId);
-        unregisterActiveParticipant(existingSocketId);
         io.sockets.sockets.get(existingSocketId)?.disconnect(true);
         socket.to(roomId).emit("room:peer-left", { id: existingSocketId });
       }
@@ -123,14 +137,15 @@ io.on("connection", (socket) => {
     socket.data.role = auth.role;
     socket.join(roomId);
 
-    registerActiveParticipant({
+    const yjsRoom = getOrCreateRoom(roomId, io, roomRow);
+    await registerActiveParticipant({
       socketId: socket.id,
       roomId,
       participantId: auth.participantId,
       name: participantName,
     });
 
-    const yjsRoom = getOrCreateRoom(roomId, io);
+    if (!socket.connected) { await unregisterActiveParticipant(socket.id); return; }
 
     acknowledge({
       ok: true,
@@ -181,12 +196,12 @@ io.on("connection", (socket) => {
     io.to(targetId).emit("room:recording", { fromId: socket.id, requestId, action });
   });
 
-  socket.on("room:end", () => {
+  onAsync("room:end", async () => {
     const roomId = socket.data.roomId;
     if (!roomId) return;
 
     const snapshot = destroyRoom(roomId);
-    const ended = endRoom(roomId, snapshot || undefined);
+    const ended = await endRoom(roomId, snapshot || undefined);
     roomParticipants.delete(roomId);
 
     io.to(roomId).emit("room:ended", {
@@ -234,7 +249,7 @@ io.on("connection", (socket) => {
     socket.to(roomId).emit("code:result", enriched);
   });
 
-  socket.on("integrity:event", (payload) => {
+  onAsync("integrity:event", async (payload) => {
     const roomId = socket.data.roomId;
     if (!roomId || !payload || typeof payload !== "object") return;
     if (auth.role !== "interviewee") return;
@@ -247,7 +262,7 @@ io.on("connection", (socket) => {
       return;
     }
 
-    const rateLimit = checkRateLimit({
+    const rateLimit = await checkRateLimit({
       key: `integrity:${roomId}:${auth.participantId}`,
       maxAttempts: 120,
       windowMs: 60 * 1000,
@@ -255,7 +270,7 @@ io.on("connection", (socket) => {
     if (!rateLimit.allowed) return;
 
     try {
-      const event = logIntegrityEvent({
+      const event = await logIntegrityEvent({
         roomId,
         participantId: auth.participantId,
         participantName: socket.data.name || auth.name,
@@ -264,7 +279,7 @@ io.on("connection", (socket) => {
           metadata && typeof metadata === "object" ? metadata : {},
         createdAt: typeof timestamp === "number" ? timestamp : undefined,
       });
-      const summary = getIntegritySummary(roomId);
+      const summary = await getIntegritySummary(roomId);
       const participants = roomParticipants.get(roomId);
       if (participants) {
         for (const [targetSocketId, participant] of participants.entries()) {
@@ -282,7 +297,7 @@ io.on("connection", (socket) => {
     const roomId = socket.data.roomId;
     if (!roomId) return;
 
-    unregisterActiveParticipant(socket.id);
+    unregisterActiveParticipant(socket.id).catch(error => console.error("Presence cleanup failed:", error));
 
     const participants = roomParticipants.get(roomId);
     participants?.delete(socket.id);
@@ -295,9 +310,9 @@ io.on("connection", (socket) => {
 });
 
 // Periodic garbage collection for expired rooms & retention purge
-const gcInterval = setInterval(() => {
+const gcInterval = setInterval(async () => {
   try {
-    const expiredRoomIds = cleanupExpiredRooms();
+    const expiredRoomIds = await cleanupExpiredRooms();
     for (const roomId of expiredRoomIds) {
       destroyRoom(roomId);
       roomParticipants.delete(roomId);
@@ -324,10 +339,10 @@ httpServer.on("error", (err) => {
   process.exit(1);
 });
 
-function shutdown() {
+async function shutdown() {
   clearInterval(gcInterval);
-  persistAllActiveRooms();
-  clearAllActiveParticipants();
+  await persistAllActiveRooms();
+  await clearAllActiveParticipants();
   io.close(() => {
     httpServer.close(() => process.exit(0));
   });
@@ -337,6 +352,9 @@ function shutdown() {
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
-httpServer.listen(port, () => {
+clearAllActiveParticipants().then(() => httpServer.listen(port, () => {
   console.log(`Signaling & Yjs server listening on port ${port}`);
+})).catch(error => {
+  console.error("Could not initialize MongoDB:", error.message);
+  process.exit(1);
 });

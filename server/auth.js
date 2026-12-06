@@ -65,54 +65,27 @@ function verifyRoomToken(token) {
   }
 }
 
-function checkRateLimit({ key, maxAttempts, windowMs, lockoutMs = 0, increment = true }) {
-  const db = getDb();
+async function checkRateLimit({ key, maxAttempts, windowMs, lockoutMs = 0, increment = true }) {
+  const limits = (await getDb()).collection("rate_limits");
   const now = Date.now();
-  const row = db
-    .prepare(`SELECT count, reset_at, locked_until FROM rate_limits WHERE key = ?`)
-    .get(key);
-
-  if (row && row.locked_until > now) {
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.max(1, Math.ceil((row.locked_until - now) / 1000)),
-      remaining: 0,
-    };
-  }
-
-  let count = row && row.reset_at > now ? row.count : 0;
-  let resetAt = row && row.reset_at > now ? row.reset_at : now + windowMs;
-
-  if (increment) {
-    count += 1;
-    if (count > maxAttempts) {
-      const lockedUntil = lockoutMs > 0 ? now + lockoutMs : resetAt;
-      db.prepare(
-        `INSERT OR REPLACE INTO rate_limits (key, count, reset_at, locked_until) VALUES (?, ?, ?, ?)`,
-      ).run(key, count, Math.max(resetAt, lockedUntil), lockedUntil);
-
-      return {
-        allowed: false,
-        retryAfterSeconds: Math.max(1, Math.ceil((lockedUntil - now) / 1000)),
-        remaining: 0,
-      };
-    }
-
-    db.prepare(
-      `INSERT OR REPLACE INTO rate_limits (key, count, reset_at, locked_until) VALUES (?, ?, ?, 0)`,
-    ).run(key, count, resetAt);
-  }
-
-  return {
-    allowed: true,
-    retryAfterSeconds: 0,
-    remaining: Math.max(0, maxAttempts - count),
-  };
+  const active = { $gt: ["$reset_at", now] };
+  const locked = { $gt: ["$locked_until", now] };
+  const row = increment ? await limits.findOneAndUpdate({ _id: key }, [
+    { $set: {
+      count: { $cond: [locked, "$count", { $add: [{ $cond: [active, "$count", 0] }, 1] }] },
+      reset_at: { $cond: [active, "$reset_at", now + windowMs] },
+    } },
+    { $set: { locked_until: { $cond: [locked, "$locked_until",
+      { $cond: [{ $gt: ["$count", maxAttempts] }, lockoutMs ? now + lockoutMs : "$reset_at", 0] }] } } },
+    { $set: { expiresAt: { $toDate: { $max: ["$reset_at", "$locked_until"] } } } },
+  ], { upsert: true, returnDocument: "after" }) : await limits.findOne({ _id: key });
+  const retryAfterSeconds = Math.max(0, Math.ceil(((row?.locked_until || 0) - now) / 1000));
+  return { allowed: !retryAfterSeconds, retryAfterSeconds,
+    remaining: Math.max(0, maxAttempts - (row?.reset_at > now ? row.count : 0)) };
 }
 
-function clearRateLimit(key) {
-  const db = getDb();
-  db.prepare(`DELETE FROM rate_limits WHERE key = ?`).run(key);
+async function clearRateLimit(key) {
+  await (await getDb()).collection("rate_limits").deleteOne({ _id: key });
 }
 
 function extractClientIp(request) {

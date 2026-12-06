@@ -1,15 +1,14 @@
 import { storeExecution } from "@/server/mongo-report-store";
+import { authenticatedRoomToken } from "@/server/account-session";
 import { NextResponse } from "next/server";
 import { executeWithJudge0 } from "@/lib/judge0";
 import { SUPPORTED_LANGUAGES } from "@/lib/languages";
 import {
   checkRateLimit,
-  extractBearerToken,
   extractClientIp,
   isAllowedOrigin,
-  verifyRoomToken,
 } from "@/server/auth";
-import { getRoomById, hasReportActivityWindow, logExecution, saveReportActivity } from "@/server/db";
+import { getRoomById, hasReportActivityWindow, saveReportActivity } from "@/server/db";
 
 const MAX_CODE_BYTES = 100_000;
 const MAX_STDIN_BYTES = 100_000;
@@ -19,7 +18,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Origin not allowed." }, { status: 403 });
   }
 
-  const auth = verifyRoomToken(extractBearerToken(request));
+  const auth = await authenticatedRoomToken(request);
   if (!auth) {
     return NextResponse.json(
       { error: "Unauthorized. Join a room with a valid password first." },
@@ -27,7 +26,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const room = getRoomById(auth.roomId);
+  const room = await getRoomById(auth.roomId);
   if (!room || room.status !== "active" || room.expires_at <= Date.now()) {
     return NextResponse.json(
       { error: "This interview session is no longer active." },
@@ -36,7 +35,7 @@ export async function POST(request: Request) {
   }
 
   const ip = extractClientIp(request);
-  const participantLimit = checkRateLimit({
+  const participantLimit = await checkRateLimit({
     key: `exec:user:${auth.roomId}:${auth.participantId}`,
     maxAttempts: 15,
     windowMs: 60 * 1000,
@@ -53,7 +52,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const ipLimit = checkRateLimit({
+  const ipLimit = await checkRateLimit({
     key: `exec:ip:${ip}`,
     maxAttempts: 30,
     windowMs: 60 * 1000,
@@ -124,8 +123,8 @@ export async function POST(request: Request) {
   if (auth.role === "interviewee") {
     const startedAt = Date.now();
     try {
-      if (hasReportActivityWindow(auth.roomId, auth.participantId, startedAt)) {
-        saveReportActivity(auth.roomId, auth.participantId, "run", startedAt);
+      if (await hasReportActivityWindow(auth.roomId, auth.participantId, startedAt)) {
+        await saveReportActivity(auth.roomId, auth.participantId, "run", startedAt);
       }
     } catch (error) {
       console.error("Could not save report run activity:", error);
@@ -148,7 +147,7 @@ export async function POST(request: Request) {
     memoryKb: result.memory,
   };
   try {
-    if (!await storeExecution(run, room.expires_at)) logExecution(run);
+    await storeExecution(run, room.expires_at);
   } catch {
     return NextResponse.json({ ...result, ranBy: auth.name, error: "The execution result could not be saved." }, { status: 503 });
   }

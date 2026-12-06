@@ -5,17 +5,6 @@ import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 const nextConfig = (phase: string): NextConfig => ({
   distDir: phase === PHASE_DEVELOPMENT_SERVER ? ".next-dev" : ".next",
   serverExternalPackages: ["bcryptjs", "jsonwebtoken"],
-  webpack: (config, { isServer }) => {
-    if (isServer) {
-      const prevExternals = Array.isArray(config.externals)
-        ? config.externals
-        : config.externals
-          ? [config.externals]
-          : [];
-      config.externals = [...prevExternals, "node:sqlite"];
-    }
-    return config;
-  },
   async headers() {
     return [
       {

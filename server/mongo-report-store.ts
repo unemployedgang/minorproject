@@ -1,38 +1,29 @@
-import { MongoClient } from "mongodb";
+import { getDb } from "./db";
 import type { RoomTokenPayload } from "./auth";
-import type { logExecution } from "./db";
 import { getReportRetentionMs } from "./env";
 
 type Member = Pick<RoomTokenPayload, "roomId" | "participantId" | "name" | "role">;
-type Run = Parameters<typeof logExecution>[0];
+type Run = { roomId: string; ranBy: string; language: string; statusDescription: string;
+  exitCode: number | null; timeSec: string | null; memoryKb: number | null };
 type Retained = { expiresAt: Date };
 
-async function connect(uri: string) {
-  const client = new MongoClient(uri, { serverSelectionTimeoutMS: 3000, maxPoolSize: 8 });
-  try {
-    await client.connect();
-    const db = client.db();
-    const members = db.collection<Member & Retained>("report_participants");
-    const runs = db.collection<Run & Retained & { createdAt: Date }>("execution_logs");
-    await Promise.all([
-      members.createIndex({ roomId: 1, participantId: 1 }, { unique: true }),
-      runs.createIndex({ roomId: 1 }),
-      members.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-      runs.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
-    ]);
-    return { members, runs };
-  } catch (error) {
-    await client.close();
-    throw error;
-  }
+async function connect() {
+  const db = await getDb();
+  const members = db.collection<Member & Retained>("report_participants");
+  const runs = db.collection<Run & Retained & { createdAt: Date }>("execution_logs");
+  await Promise.all([
+    members.createIndex({ roomId: 1, participantId: 1 }, { unique: true }),
+    runs.createIndex({ roomId: 1 }),
+    members.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+    runs.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+  ]);
+  return { members, runs };
 }
 
 const pool = globalThis as typeof globalThis & { interviewMongo?: ReturnType<typeof connect> };
 
 export function reportStore() {
-  const uri = process.env.MONGODB_URI;
-  if (!uri) return null;
-  pool.interviewMongo ??= connect(uri).catch(error => {
+  pool.interviewMongo ??= connect().catch(error => {
     delete pool.interviewMongo;
     throw error;
   });
@@ -41,7 +32,6 @@ export function reportStore() {
 
 export async function storeParticipant(member: Member, availableUntil: number) {
   const store = await reportStore();
-  if (!store) return false;
   const { roomId, participantId, name, role } = member;
   await store.members.updateOne({ roomId, participantId }, {
     $setOnInsert: { roomId, participantId, name, role, expiresAt: new Date(availableUntil) },
@@ -51,7 +41,6 @@ export async function storeParticipant(member: Member, availableUntil: number) {
 
 export async function storeExecution(run: Run, roomExpiry: number) {
   const store = await reportStore();
-  if (!store) return false;
   await store.runs.insertOne({ ...run, createdAt: new Date(), expiresAt: new Date(roomExpiry + getReportRetentionMs()) });
   return true;
 }

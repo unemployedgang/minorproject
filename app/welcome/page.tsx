@@ -71,11 +71,8 @@ export default function LandingPage() {
           </nav>
           <div className="nav-actions">
             <ThemeSwitch />
-            <Link className="nav-join" href="/?action=join">
-              Join room
-            </Link>
-            <Link className="nav-create" href="/?action=create">
-              Create room <ArrowUpRight size={15} />
+            <Link className="nav-create" href="/login">
+              Sign in <ArrowUpRight size={15} />
             </Link>
           </div>
         </div>
@@ -88,8 +85,7 @@ export default function LandingPage() {
             <h1>Talk it through.<br /><em>Code it together.</em></h1>
             <p className={hero.intro}>A shared editor, a video call, and a terminal. Open a private room and work through the problem side by side.</p>
             <div className={hero.actions}>
-              <Link className="primary-button" href="/?action=create">Create a room <ArrowRight size={16} /></Link>
-              <Link className="secondary-button" href="/?action=join">Join with code</Link>
+              <Link className="primary-button" href="/login">Enter Interview Room <ArrowRight size={16} /></Link>
             </div>
           </div>
           <MidpointPreview />

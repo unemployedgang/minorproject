@@ -38,12 +38,9 @@ function loadEnv() {
 
 function getDataDir() {
   loadEnv();
-  const dbPath = process.env.DATABASE_PATH
-    ? path.resolve(process.cwd(), process.env.DATABASE_PATH)
-    : path.join(process.cwd(), "data", "interview-room.db");
-  const dir = path.dirname(dbPath);
+  const dir = path.join(process.cwd(), "data");
   fs.mkdirSync(dir, { recursive: true });
-  return { dir, dbPath };
+  return { dir };
 }
 
 function getJwtSecret() {

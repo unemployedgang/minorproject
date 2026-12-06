@@ -1,4 +1,4 @@
-import crypto from "node:crypto";
+import { currentAccount } from "@/server/account-session";
 import { NextResponse } from "next/server";
 import {
   checkRateLimit,
@@ -8,7 +8,7 @@ import {
   signRoomToken,
   verifyPassword,
 } from "@/server/auth";
-import { getActiveParticipantCount, getRoomById } from "@/server/db";
+import { getDb, getActiveParticipantCount, getRoomById } from "@/server/db";
 
 const ROOM_ID_REGEX = /^[a-zA-Z0-9-]{8,64}$/;
 const MAX_PARTICIPANTS = 2;
@@ -17,6 +17,8 @@ export async function POST(request: Request) {
   if (!isAllowedOrigin(request)) {
     return NextResponse.json({ error: "Origin not allowed." }, { status: 403 });
   }
+  const account = await currentAccount();
+  if (!account) return NextResponse.json({ error: "Sign in to continue." }, { status: 401 });
 
   let body: unknown;
   try {
@@ -29,7 +31,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
 
-  const { roomId, name, password } = body as Record<string, unknown>;
+  const { roomId, password } = body as Record<string, unknown>;
   if (typeof roomId !== "string" || !ROOM_ID_REGEX.test(roomId)) {
     return NextResponse.json(
       { error: "Enter a valid room code or link." },
@@ -37,13 +39,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const participantName = typeof name === "string" ? name.trim().slice(0, 60) : "";
-  if (!participantName) {
-    return NextResponse.json(
-      { error: "Enter your name to join the room." },
-      { status: 400 },
-    );
-  }
+  const participantName = (account.name || account.email || "Participant").slice(0, 60);
 
   if (typeof password !== "string" || !password) {
     return NextResponse.json(
@@ -54,7 +50,7 @@ export async function POST(request: Request) {
 
   const ip = extractClientIp(request);
   const lockKey = `join:${ip}:${roomId}`;
-  const preCheck = checkRateLimit({
+  const preCheck = await checkRateLimit({
     key: lockKey,
     maxAttempts: 5,
     windowMs: 10 * 60 * 1000,
@@ -74,9 +70,9 @@ export async function POST(request: Request) {
     );
   }
 
-  const room = getRoomById(roomId);
+  const room = await getRoomById(roomId);
   if (!room) {
-    checkRateLimit({
+    await checkRateLimit({
       key: lockKey,
       maxAttempts: 5,
       windowMs: 10 * 60 * 1000,
@@ -105,7 +101,7 @@ export async function POST(request: Request) {
 
   const valid = await verifyPassword(password, room.password_hash);
   if (!valid) {
-    const failResult = checkRateLimit({
+    const failResult = await checkRateLimit({
       key: lockKey,
       maxAttempts: 5,
       windowMs: 10 * 60 * 1000,
@@ -131,22 +127,33 @@ export async function POST(request: Request) {
     );
   }
 
-  clearRateLimit(lockKey);
+  await clearRateLimit(lockKey);
 
-  const activeCount = getActiveParticipantCount(roomId);
-  if (activeCount >= MAX_PARTICIPANTS) {
+  const activeCount = await getActiveParticipantCount(roomId);
+  const db = await getDb();
+  if (activeCount >= MAX_PARTICIPANTS && !await db.collection("active_participants").findOne({ roomId, participantId: account.id })) {
     return NextResponse.json(
       { error: "This room already has 2 participants." },
       { status: 409 },
     );
   }
 
-  const participantId = crypto.randomUUID();
+  const owner = room.interviewer_id === account.id;
+  if ((account.role === "interviewer") !== owner)
+    return NextResponse.json({ error: "Sign in with the appropriate role for this room." }, { status: 403 });
+  if (room.interviewer_id && !owner) {
+    const claim = await db.collection("rooms").updateOne({
+      id: roomId, status: "active", expires_at: { $gt: Date.now() },
+      $or: [{ interviewee_id: null }, { interviewee_id: account.id }],
+    }, { $set: { interviewee_id: account.id } });
+    if (!claim.matchedCount) return NextResponse.json({ error: "This interview is unavailable for this account." }, { status: 409 });
+  }
+  const participantId = account.id;
   const token = signRoomToken({
     roomId,
     participantId,
     name: participantName,
-    role: "interviewee",
+    role: account.role,
     expiresAt: room.expires_at,
   });
 
@@ -155,7 +162,7 @@ export async function POST(request: Request) {
     roomId,
     participantId,
     name: participantName,
-    role: "interviewee",
+    role: account.role,
     token,
     expiresAt: room.expires_at,
   });

@@ -5,6 +5,7 @@ import ThemeSwitch from "./ThemeSwitch";
 import Link from "next/link";
 import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
+import { signOut } from "next-auth/react";
 import { saveStoredRoomAuth } from "@/lib/room-auth-storage";
 import { ArrowRight, Eye, EyeOff, KeyRound, Plus, LogIn } from "lucide-react";
 function getRoomId(value: string) {
@@ -24,9 +25,10 @@ interface RoomAuthResponse {
   error?: string;
 }
 
-export default function RoomEntry({ mode }: { mode: "create" | "join" }) {
+type Interview = { reportAvailable: boolean; id: string; date: string; host: string; guest: string; status: string; role: string };
+
+export default function RoomEntry({ mode, name, history }: { mode: "create" | "join"; name: string; history: Interview[] }) {
   const router = useRouter();
-  const [name, setName] = useState("");
   const [createPassword, setCreatePassword] = useState("");
   const [roomCode, setRoomCode] = useState("");
   const [joinPassword, setJoinPassword] = useState("");
@@ -56,7 +58,6 @@ export default function RoomEntry({ mode }: { mode: "create" | "join" }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: participantName,
           password: createPassword,
         }),
       });
@@ -78,7 +79,7 @@ export default function RoomEntry({ mode }: { mode: "create" | "join" }) {
         token: data.token,
         participantId: data.participantId,
         name: data.name || participantName,
-        role: data.role === "interviewer" ? "interviewer" : "interviewer",
+        role: "interviewer",
         expiresAt: data.expiresAt,
       });
       router.push(`/room/${encodeURIComponent(data.roomId)}`);
@@ -115,7 +116,6 @@ export default function RoomEntry({ mode }: { mode: "create" | "join" }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           roomId,
-          name: participantName,
           password: joinPassword,
         }),
       });
@@ -148,7 +148,7 @@ export default function RoomEntry({ mode }: { mode: "create" | "join" }) {
   }
 
   const inputClass =
-    "w-full rounded-xl border border-edge bg-panel px-3.5 py-2.5 text-sm text-copy placeholder:text-secondary transition focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none";
+    "w-full rounded-xl border border-edge bg-panel px-3.5 py-2.5 text-sm text-copy placeholder:text-secondary transition focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus-visible:outline-2";
   const labelClass =
     "block text-xs font-semibold tracking-wide text-secondary uppercase";
 
@@ -157,12 +157,7 @@ export default function RoomEntry({ mode }: { mode: "create" | "join" }) {
       <header className="mx-auto flex w-full max-w-4xl items-center justify-between rounded-full border border-edge/90 bg-panel/90 px-5 py-2.5 shadow-xs backdrop-blur-md">
         <Brand />
         <div className="flex items-center gap-3">
-          <Link
-            href="/"
-            className="text-xs font-medium text-secondary transition hover:text-copy"
-          >
-            Home
-          </Link>
+          <button type="button" onClick={() => void signOut({ callbackUrl: "/login" })} className="text-xs font-semibold text-link">Sign out</button>
           <ThemeSwitch />
         </div>
       </header>
@@ -227,10 +222,7 @@ export default function RoomEntry({ mode }: { mode: "create" | "join" }) {
                 maxLength={60}
                 placeholder="e.g. Alex"
                 value={name}
-                onChange={(event) => {
-                  setName(event.target.value);
-                  setError("");
-                }}
+                readOnly
                 className={inputClass}
               />
             </div>
@@ -346,17 +338,17 @@ export default function RoomEntry({ mode }: { mode: "create" | "join" }) {
             )}
           </form>
 
-          <div className="mt-6 border-t border-edge pt-5 text-center">
-            <Link
-              href={mode === "create" ? "/?action=join" : "/?action=create"}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-link transition hover:text-link hover:underline underline-offset-4"
-            >
-              {mode === "create"
-                ? "Join an existing room"
-                : "Create a new interview"}
-              <ArrowRight size={13} />
-            </Link>
-          </div>
+          <section className="mt-6 border-t border-edge pt-5">
+            <h2 className="font-semibold">Your interviews</h2>
+            {history.length === 0 ? <p className="mt-2 text-sm text-secondary">Your first interview will appear here.</p> :
+              <ul className="mt-2 divide-y divide-edge">{history.map(item => <li key={item.id} className="py-3 text-sm">
+                <p className="break-words font-medium">{item.host} &middot; {item.guest}</p>
+                <p className="text-xs text-secondary">{item.date.slice(0, 10)} &middot; {item.role} &middot; {item.status}</p>
+                {item.reportAvailable && <Link className="text-link" href={"/room/" + item.id + "/report"}>View report</Link>}
+                {item.status === "active" && item.role === (mode === "create" ? "Interviewer" : "Interviewee") &&
+                  <Link className="text-link" href={"/room/" + item.id}>Open room</Link>}
+              </li>)}</ul>}
+          </section>
         </section>
       </div>
 

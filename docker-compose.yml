@@ -8,7 +8,6 @@ services:
       NODE_ENV: production
       MONGODB_URI: mongodb://mongo:27017/interview_room
       SIGNALING_PORT: 3001
-      DATABASE_PATH: /app/data/interview-room.db
     volumes:
       - interview_data:/app/data
     networks: [default, database]

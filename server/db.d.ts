@@ -7,6 +7,8 @@ import type {
 
 export interface RoomRow {
   id: string;
+  interviewer_id?: string;
+  interviewee_id?: string | null;
   password_hash: string;
   status: "active" | "ended" | "expired";
   created_at: number;
@@ -17,14 +19,15 @@ export interface RoomRow {
   yjs_state: string | null;
 }
 
-export function getDb(): unknown;
+export function getDb(): Promise<import("mongodb").Db>;
 export function createRoom(params: {
+  interviewerId: string;
   id: string;
   passwordHash: string;
   expiresAt: number;
   language?: string;
-}): RoomRow;
-export function getRoomById(roomId: string): RoomRow | null;
+}): Promise<RoomRow>;
+export function getRoomById(roomId: string): Promise<RoomRow | null>;
 export function saveRoomYjsState(
   roomId: string,
   params: {
@@ -32,7 +35,7 @@ export function saveRoomYjsState(
     codeSnapshot?: string | null;
     language?: string | null;
   },
-): void;
+): Promise<void>;
 export function endRoom(
   roomId: string,
   params?: {
@@ -40,25 +43,16 @@ export function endRoom(
     language?: string | null;
     yjsStateBase64?: string | null;
   },
-): RoomRow | null;
-export function getActiveParticipantCount(roomId: string): number;
+): Promise<RoomRow | null>;
+export function getActiveParticipantCount(roomId: string): Promise<number>;
 export function registerActiveParticipant(params: {
   socketId: string;
   roomId: string;
   participantId: string;
   name: string;
-}): void;
-export function unregisterActiveParticipant(socketId: string): void;
-export function clearAllActiveParticipants(): void;
-export function logExecution(params: {
-  roomId: string;
-  ranBy: string;
-  language: string;
-  statusDescription: string;
-  exitCode: number | null;
-  timeSec: string | null;
-  memoryKb: number | null;
-}): void;
+}): Promise<void>;
+export function unregisterActiveParticipant(socketId: string): Promise<void>;
+export function clearAllActiveParticipants(): Promise<void>;
 export function logIntegrityEvent(params: {
   roomId: string;
   participantId: string;
@@ -66,25 +60,25 @@ export function logIntegrityEvent(params: {
   eventType: IntegrityEventType;
   metadata?: IntegrityEventMetadata;
   createdAt?: number;
-}): IntegrityEventRecord;
-export function getIntegrityEvents(roomId: string): IntegrityEventRecord[];
-export function getIntegritySummary(roomId: string): RoomIntegritySummary;
+}): Promise<IntegrityEventRecord>;
+export function getIntegrityEvents(roomId: string): Promise<IntegrityEventRecord[]>;
+export function getIntegritySummary(roomId: string): Promise<RoomIntegritySummary>;
 export const REVIEW_FOLLOW_UP_MS: number;
-export function hasReportActivityWindow(roomId: string, participantId: string, timestamp: number): boolean;
+export function hasReportActivityWindow(roomId: string, participantId: string, timestamp: number): Promise<boolean>;
 export function saveReportActivity(
   roomId: string,
   participantId: string,
   kind: "edit" | "run",
   timestamp: number,
   lineRanges?: Array<[number, number]>,
-): void;
-export function getReportActivity(roomId: string): Array<{
+): Promise<void>;
+export function getReportActivity(roomId: string): Promise<Array<{
   id: number;
   participantId: string;
   kind: "window" | "edit" | "run";
   timestamp: number;
   eventId: number | null;
   lineRanges: string | null;
-}>;
+}>>;
 export const VALID_INTEGRITY_EVENT_TYPES: Set<string>;
-export function cleanupExpiredRooms(): string[];
+export function cleanupExpiredRooms(): Promise<string[]>;

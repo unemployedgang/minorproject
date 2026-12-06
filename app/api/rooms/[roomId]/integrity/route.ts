@@ -1,9 +1,8 @@
+import { authenticatedRoomToken } from "@/server/account-session";
 import { NextResponse } from "next/server";
 import {
   checkRateLimit,
-  extractBearerToken,
   isAllowedOrigin,
-  verifyRoomToken,
 } from "@/server/auth";
 import {
   getIntegritySummary,
@@ -24,7 +23,7 @@ export async function GET(
     return NextResponse.json({ error: "Invalid room ID." }, { status: 400 });
   }
 
-  const auth = verifyRoomToken(extractBearerToken(request));
+  const auth = await authenticatedRoomToken(request);
   if (!auth || auth.roomId !== roomId) {
     return NextResponse.json(
       { error: "Unauthorized room session." },
@@ -39,14 +38,14 @@ export async function GET(
     );
   }
 
-  const room = getRoomById(roomId);
+  const room = await getRoomById(roomId);
   if (!room) {
     return NextResponse.json({ error: "Room not found." }, { status: 404 });
   }
 
   return NextResponse.json({
     ok: true,
-    summary: getIntegritySummary(roomId),
+    summary: await getIntegritySummary(roomId),
   });
 }
 
@@ -63,7 +62,7 @@ export async function POST(
     return NextResponse.json({ error: "Invalid room ID." }, { status: 400 });
   }
 
-  const auth = verifyRoomToken(extractBearerToken(request));
+  const auth = await authenticatedRoomToken(request);
   if (!auth || auth.roomId !== roomId) {
     return NextResponse.json(
       { error: "Unauthorized room session." },
@@ -78,7 +77,7 @@ export async function POST(
     );
   }
 
-  const room = getRoomById(roomId);
+  const room = await getRoomById(roomId);
   if (!room) {
     return NextResponse.json({ error: "Room not found." }, { status: 404 });
   }
@@ -118,7 +117,7 @@ export async function POST(
     );
   }
 
-  const rateLimit = checkRateLimit({
+  const rateLimit = await checkRateLimit({
     key: `integrity:${roomId}:${auth.participantId}`,
     maxAttempts: 120,
     windowMs: 60 * 1000,
@@ -133,7 +132,7 @@ export async function POST(
     );
   }
 
-  const event = logIntegrityEvent({
+  const event = await logIntegrityEvent({
     roomId,
     participantId: auth.participantId,
     participantName: auth.name,

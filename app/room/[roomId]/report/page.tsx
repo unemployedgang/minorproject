@@ -132,14 +132,9 @@ function SessionReportView({ roomId }: { roomId: string }) {
       const roomAuth = getStoredRoomAuth(roomId);
       const token = getSessionReportToken(roomId) ??
         (roomAuth?.role === "interviewer" ? roomAuth.token : null);
-      if (!token) {
-        setState({ error: "Open this report from the interviewer's original room tab." });
-        return;
-      }
-
       try {
         const response = await fetch("/api/rooms/" + encodeURIComponent(roomId) + "/report", {
-          headers: { Authorization: "Bearer " + token },
+          headers: token ? { Authorization: "Bearer " + token } : {},
           cache: "no-store",
           signal: controller.signal,
         });

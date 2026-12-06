@@ -1,3 +1,4 @@
+import { currentAccount } from "@/server/account-session";
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { DEFAULT_LANGUAGE_ID } from "@/lib/languages";
@@ -15,9 +16,12 @@ export async function POST(request: Request) {
   if (!isAllowedOrigin(request)) {
     return NextResponse.json({ error: "Origin not allowed." }, { status: 403 });
   }
+  const account = await currentAccount();
+  if (!account) return NextResponse.json({ error: "Sign in to continue." }, { status: 401 });
+  if (account.role !== "interviewer") return NextResponse.json({ error: "Only interviewers can create rooms." }, { status: 403 });
 
   const ip = extractClientIp(request);
-  const createLimit = checkRateLimit({
+  const createLimit = await checkRateLimit({
     key: `create:${ip}`,
     maxAttempts: 20,
     windowMs: 10 * 60 * 1000,
@@ -46,14 +50,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
 
-  const { name, password, ttlMinutes } = body as Record<string, unknown>;
-  const participantName = typeof name === "string" ? name.trim().slice(0, 60) : "";
-  if (!participantName) {
-    return NextResponse.json(
-      { error: "Enter your name to create a room." },
-      { status: 400 },
-    );
-  }
+  const { password, ttlMinutes } = body as Record<string, unknown>;
+  const participantName = (account.name || account.email || "Participant").slice(0, 60);
 
   if (typeof password !== "string" || password.length < 4 || password.length > 128) {
     return NextResponse.json(
@@ -69,12 +67,13 @@ export async function POST(request: Request) {
       : defaultTtlMs;
 
   const roomId = crypto.randomUUID();
-  const participantId = crypto.randomUUID();
+  const participantId = account.id;
   const expiresAt = Date.now() + ttlMs;
   const passwordHash = await hashPassword(password);
 
-  createRoom({
+  await createRoom({
     id: roomId,
+    interviewerId: account.id,
     passwordHash,
     expiresAt,
     language: DEFAULT_LANGUAGE_ID,
