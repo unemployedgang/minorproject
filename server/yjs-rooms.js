@@ -3,9 +3,10 @@ const syncProtocol = require("y-protocols/sync");
 const awarenessProtocol = require("y-protocols/awareness");
 const encoding = require("lib0/encoding");
 const decoding = require("lib0/decoding");
-const { getRoomById, hasReportActivityWindow, saveReportActivity, saveRoomYjsState } = require("./db");
+const { hasReportActivityWindow, saveReportActivity, saveRoomYjsState } = require("./db");
 
 const rooms = new Map();
+const pendingWrites = new Map();
 
 function toUint8Array(payload) {
   if (payload instanceof Uint8Array) return payload;
@@ -34,11 +35,10 @@ function persistRoomNow(roomId) {
     room.persistTimer = null;
   }
   const snapshot = getRoomSnapshot(room);
-  try {
-    saveRoomYjsState(roomId, snapshot);
-  } catch (err) {
-    console.error(`Failed to persist Yjs state for room ${roomId}:`, err);
-  }
+  const write = (pendingWrites.get(roomId) || Promise.resolve()).then(() => saveRoomYjsState(roomId, snapshot))
+    .catch(error => console.error("Could not persist room snapshot:", error))
+    .finally(() => { if (pendingWrites.get(roomId) === write) pendingWrites.delete(roomId); });
+  pendingWrites.set(roomId, write);
   return snapshot;
 }
 
@@ -50,12 +50,11 @@ function schedulePersist(roomId, room) {
   }, 1000);
 }
 
-function getOrCreateRoom(roomId, io) {
+function getOrCreateRoom(roomId, io, dbRow) {
   let room = rooms.get(roomId);
   if (room) return room;
 
   const doc = new Y.Doc();
-  const dbRow = getRoomById(roomId);
   if (dbRow?.yjs_state) {
     try {
       const savedBytes = Buffer.from(dbRow.yjs_state, "base64");
@@ -123,7 +122,8 @@ function getOrCreateRoom(roomId, io) {
 }
 
 function syncSocketOnJoin(roomId, socket, io) {
-  const room = getOrCreateRoom(roomId, io);
+  const room = rooms.get(roomId);
+  if (!room) return;
   room.socketClientIds.set(socket.id, new Set());
 
   const syncEncoder = encoding.createEncoder();
@@ -193,20 +193,13 @@ function handleSyncMessage(roomId, socket, payload, io) {
   const bytes = toUint8Array(payload);
   if (!bytes || bytes.byteLength === 0) return;
 
-  const room = getOrCreateRoom(roomId, io);
+  const room = rooms.get(roomId);
+  if (!room) return;
   const decoder = decoding.createDecoder(bytes);
   const encoder = encoding.createEncoder();
   const auth = socket.data.auth;
   const timestamp = Date.now();
-  let trackActivity = false;
-  if (auth?.role === "interviewee" && decoding.peekVarUint(decoder) === syncProtocol.messageYjsUpdate) {
-    try {
-      trackActivity = hasReportActivityWindow(roomId, auth.participantId, timestamp);
-    } catch (error) {
-      console.error("Could not check the report activity window:", error);
-    }
-  }
-
+  const trackActivity = auth?.role === "interviewee" && decoding.peekVarUint(decoder) === syncProtocol.messageYjsUpdate;
   const code = trackActivity ? room.doc.getText("code") : null;
   const previousCode = code?.toString() ?? "";
   const observeEdit = (event, transaction) => {
@@ -214,7 +207,11 @@ function handleSyncMessage(roomId, socket, payload, io) {
     if (transaction.changed.has(room.doc.getMap("roomState"))) return;
     try {
       const ranges = getChangedLineRanges(previousCode, event.delta);
-      if (ranges.length) saveReportActivity(roomId, auth.participantId, "edit", timestamp, ranges);
+      if (ranges.length) {
+        hasReportActivityWindow(roomId, auth.participantId, timestamp)
+          .then(active => active && saveReportActivity(roomId, auth.participantId, "edit", timestamp, ranges))
+          .catch(error => console.error("Could not persist report edit activity:", error));
+      }
     } catch (error) {
       console.error("Could not save report edit activity:", error);
     }
@@ -236,7 +233,8 @@ function handleAwarenessMessage(roomId, socket, payload, io) {
   const bytes = toUint8Array(payload);
   if (!bytes || bytes.byteLength === 0) return;
 
-  const room = getOrCreateRoom(roomId, io);
+  const room = rooms.get(roomId);
+  if (!room) return;
   awarenessProtocol.applyAwarenessUpdate(room.awareness, bytes, socket.id);
 }
 
@@ -277,14 +275,16 @@ function setRoomLastExecution(roomId, result) {
   }
 }
 
-function persistAllActiveRooms() {
+async function persistAllActiveRooms() {
   for (const roomId of rooms.keys()) {
     persistRoomNow(roomId);
   }
+  await Promise.all(pendingWrites.values());
 }
 
 module.exports = {
   getOrCreateRoom,
+  waitForSnapshot: roomId => pendingWrites.get(roomId),
   syncSocketOnJoin,
   handleSyncMessage,
   handleAwarenessMessage,

@@ -30,8 +30,8 @@ export function checkRateLimit(params: {
   windowMs: number;
   lockoutMs?: number;
   increment?: boolean;
-}): RateLimitResult;
-export function clearRateLimit(key: string): void;
+}): Promise<RateLimitResult>;
+export function clearRateLimit(key: string): Promise<void>;
 export function extractClientIp(request: Request): string;
 export function extractBearerToken(request: Request): string | null;
 export function isAllowedOrigin(request: Request): boolean;

@@ -1,12 +1,10 @@
 import { reportStore } from "./mongo-report-store";
 import { createHmac } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
 import jwt from "jsonwebtoken";
 import type { RoomTokenPayload } from "@/server/auth";
-import { getDb, getIntegrityEvents, type RoomRow } from "@/server/db";
+import { getRoomById, getIntegrityEvents, type RoomRow } from "@/server/db";
 import { getJwtSecret, getReportRetentionMs } from "@/server/env";
 import { createReportFollowUpReader } from "@/server/report-activity";
-import type { ParticipantRole } from "@/types/integrity";
 import type { SessionReport } from "@/types/session-report";
 
 type ReportRoom = Pick<RoomRow, "id" | "status" | "created_at" | "expires_at" | "ended_at" | "language" | "code_snapshot">;
@@ -48,41 +46,14 @@ export function verifyReportToken(token: string | null): ReportInterviewer | nul
   return null;
 }
 
-export function getReportRoom(roomId: string, now: number) {
-  const db = getDb() as DatabaseSync;
-  const room = db.prepare(
-    `SELECT id, status, created_at, expires_at, ended_at, language, code_snapshot
-     FROM rooms WHERE id = ?`,
-  ).get(roomId) as ReportRoom | undefined;
+export async function getReportRoom(roomId: string, now: number) {
+  const room = await getRoomById(roomId);
   if (!room) return null;
 
   const status = room.status === "active" && room.expires_at <= now ? "expired" : room.status;
   const endedAt = status === "active" ? null : (room.ended_at ?? room.expires_at);
   const availableUntil = (endedAt ?? room.expires_at) + getReportRetentionMs();
   return { ...room, status, endedAt, availableUntil };
-}
-
-function getRosterDb() {
-  const db = getDb() as DatabaseSync;
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS report_participants (
-      room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-      participant_id TEXT NOT NULL,
-      name TEXT NOT NULL,
-      role TEXT NOT NULL,
-      PRIMARY KEY (room_id, participant_id)
-    )
-  `);
-  return db;
-}
-
-export function registerReportParticipant(auth: RoomTokenPayload, now: number) {
-  const db = getRosterDb();
-  db.prepare(
-    `INSERT INTO report_participants (room_id, participant_id, name, role)
-     SELECT id, ?, ?, ? FROM rooms WHERE id = ? AND status = 'active' AND expires_at > ?
-     ON CONFLICT (room_id, participant_id) DO NOTHING`,
-  ).run(auth.participantId, auth.name, auth.role, auth.roomId, now);
 }
 
 function readMeasuredInteger(value: unknown) {
@@ -93,25 +64,20 @@ export async function buildSessionReport(
   room: ReportRoom & { status: "ended" | "expired"; endedAt: number; availableUntil: number },
   interviewer: ReportInterviewer,
 ): Promise<SessionReport> {
-  const db = getRosterDb();
-  const roster = db.prepare(
-    `SELECT participant_id AS id, name, role FROM report_participants
-     WHERE room_id = ? ORDER BY role DESC, name, participant_id`,
-  ).all(room.id) as Array<{ id: string; name: string; role: ParticipantRole }>;
   const store = await reportStore();
-  const [members, runGroups] = store ? await Promise.all([
+  const [members, runGroups] = await Promise.all([
     store.members.find({ roomId: room.id }).sort({ name: 1, participantId: 1 }).toArray(),
     store.runs.aggregate<{ _id: string; count: number; names: string[] }>([
       { $match: { roomId: room.id } },
       { $group: { _id: "$statusDescription", count: { $sum: 1 }, names: { $addToSet: "$ranBy" } } },
     ]).toArray(),
-  ]) : [[], []];
-  for (const member of members) roster.push({ id: member.participantId, name: member.name, role: member.role });
+  ]);
+  const roster = members.map(member => ({ id: member.participantId, name: member.name, role: member.role }));
   const participants = new Map<string, ReportParticipant>();
   participants.set(interviewer.participantId, { id: interviewer.participantId, name: interviewer.name, role: "interviewer" });
   for (const participant of roster) participants.set(participant.id, participant);
 
-  const readFollowUp = createReportFollowUpReader(room.id, room.endedAt);
+  const readFollowUp = await createReportFollowUpReader(room.id, room.endedAt);
   const trackedParticipants = new Set<string>();
   const legacyFocusLosses = new Map<string, number>();
   const awaySince = new Map<string, number>();
@@ -141,7 +107,7 @@ export async function buildSessionReport(
     largestPasteChars: null,
     timeline: [],
   };
-  for (const event of getIntegrityEvents(room.id)) {
+  for (const event of await getIntegrityEvents(room.id)) {
     if (!participants.has(event.participantId)) {
       participants.set(event.participantId, { id: event.participantId, name: event.participantName, role: "interviewee" });
     }
@@ -221,22 +187,9 @@ export async function buildSessionReport(
     integrity.longestUnfocusedMs = longestUnfocusedMs;
   }
 
-  const statuses = db.prepare(
-    `SELECT status_description AS status, COUNT(*) AS count FROM execution_logs
-     WHERE room_id = ? GROUP BY status_description ORDER BY count DESC, status`,
-  ).all(room.id) as Array<{ status: string; count: number }>;
-
-  // Older rooms may only identify a participant by name in an execution log.
-  const knownNames = new Set(Array.from(participants.values(), (participant) => participant.name));
-  const runnerNames = db.prepare(
-    "SELECT DISTINCT ran_by AS name FROM execution_logs WHERE room_id = ? ORDER BY name",
-  ).all(room.id) as Array<{ name: string }>;
-  for (const group of runGroups) {
-    const previous = statuses.find(entry => entry.status === group._id);
-    if (previous) previous.count += group.count;
-    else statuses.push({ status: group._id, count: group.count });
-    for (const name of group.names) runnerNames.push({ name });
-  }
+  const statuses = runGroups.map(group => ({ status: group._id, count: group.count }));
+  const knownNames = new Set(Array.from(participants.values(), participant => participant.name));
+  const runnerNames = runGroups.flatMap(group => group.names.map(name => ({ name })));
   statuses.sort((a, b) => b.count - a.count || a.status.localeCompare(b.status));
   const reportParticipants = Array.from(participants.values());
   for (const { name } of runnerNames) {

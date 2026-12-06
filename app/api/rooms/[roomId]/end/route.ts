@@ -1,8 +1,7 @@
+import { authenticatedRoomToken } from "@/server/account-session";
 import { NextResponse } from "next/server";
 import {
-  extractBearerToken,
   isAllowedOrigin,
-  verifyRoomToken,
 } from "@/server/auth";
 import { endRoom, getRoomById } from "@/server/db";
 
@@ -15,7 +14,7 @@ export async function POST(
   }
 
   const { roomId } = await context.params;
-  const auth = verifyRoomToken(extractBearerToken(request));
+  const auth = await authenticatedRoomToken(request);
   if (!auth || auth.roomId !== roomId) {
     return NextResponse.json(
       { error: "Unauthorized room session." },
@@ -23,7 +22,7 @@ export async function POST(
     );
   }
 
-  const room = getRoomById(roomId);
+  const room = await getRoomById(roomId);
   if (!room) {
     return NextResponse.json({ error: "Room not found." }, { status: 404 });
   }
@@ -42,7 +41,7 @@ export async function POST(
     // Empty body is valid
   }
 
-  const ended = endRoom(roomId, { codeSnapshot, language });
+  const ended = await endRoom(roomId, { codeSnapshot, language });
   return NextResponse.json({
     ok: true,
     status: ended?.status ?? "ended",

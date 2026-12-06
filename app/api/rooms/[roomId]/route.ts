@@ -12,7 +12,7 @@ export async function GET(
     return NextResponse.json({ exists: false, status: "invalid" }, { status: 400 });
   }
 
-  const room = getRoomById(roomId);
+  const room = await getRoomById(roomId);
   if (!room) {
     return NextResponse.json({ exists: false, status: "not_found" }, { status: 404 });
   }
@@ -22,6 +22,6 @@ export async function GET(
     status: room.status,
     expiresAt: room.expires_at,
     endedAt: room.ended_at,
-    participantCount: getActiveParticipantCount(roomId),
+    participantCount: await getActiveParticipantCount(roomId),
   });
 }

@@ -1,219 +1,107 @@
-const { DatabaseSync } = require("node:sqlite");
-const { getDataDir, getReportRetentionMs } = require("./env");
+const { MongoClient } = require("mongodb");
+const { loadEnv, getReportRetentionMs } = require("./env");
 
 const REVIEW_FOLLOW_UP_MS = 60_000;
-
-let dbInstance = null;
-
-function getDb() {
-  if (dbInstance) return dbInstance;
-
-  const { dbPath } = getDataDir();
-  const db = new DatabaseSync(dbPath);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA busy_timeout = 5000;
-    PRAGMA foreign_keys = ON;
-
-    CREATE TABLE IF NOT EXISTS rooms (
-      id TEXT PRIMARY KEY,
-      password_hash TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'active',
-      created_at INTEGER NOT NULL,
-      expires_at INTEGER NOT NULL,
-      ended_at INTEGER,
-      language TEXT NOT NULL DEFAULT 'python',
-      code_snapshot TEXT NOT NULL DEFAULT '',
-      yjs_state TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS active_participants (
-      socket_id TEXT PRIMARY KEY,
-      room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-      participant_id TEXT NOT NULL,
-      name TEXT NOT NULL,
-      joined_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS execution_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-      ran_by TEXT NOT NULL,
-      language TEXT NOT NULL,
-      status_description TEXT NOT NULL,
-      exit_code INTEGER,
-      time_sec TEXT,
-      memory_kb INTEGER,
-      created_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS integrity_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-      participant_id TEXT NOT NULL,
-      participant_name TEXT NOT NULL,
-      event_type TEXT NOT NULL,
-      metadata TEXT NOT NULL DEFAULT '{}',
-      created_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS report_activity (
-      id INTEGER PRIMARY KEY,
-      room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-      participant_id TEXT NOT NULL,
-      kind TEXT NOT NULL CHECK (kind IN ('window', 'edit', 'run')),
-      created_at INTEGER NOT NULL,
-      event_id INTEGER REFERENCES integrity_events(id) ON DELETE CASCADE,
-      line_ranges TEXT
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_report_activity_room ON report_activity(room_id, created_at);
-    CREATE INDEX IF NOT EXISTS idx_report_activity_windows
-      ON report_activity(room_id, participant_id, created_at) WHERE kind = 'window';
-
-    CREATE TRIGGER IF NOT EXISTS create_report_activity_window
-    AFTER INSERT ON integrity_events
-    WHEN NEW.event_type = 'alt_tab'
-      OR (NEW.event_type = 'focus_state' AND json_extract(NEW.metadata, '$.state') = 'away')
-      OR (NEW.event_type = 'copy_paste' AND json_extract(NEW.metadata, '$.action') = 'paste')
-    BEGIN
-      INSERT INTO report_activity (room_id, participant_id, kind, created_at, event_id)
-      VALUES (NEW.room_id, NEW.participant_id, 'window', CAST(ROUND(unixepoch('subsec') * 1000) AS INTEGER), NEW.id);
-    END;
-
-    CREATE TABLE IF NOT EXISTS rate_limits (
-      key TEXT PRIMARY KEY,
-      count INTEGER NOT NULL,
-      reset_at INTEGER NOT NULL,
-      locked_until INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_rooms_expires ON rooms(expires_at);
-    CREATE INDEX IF NOT EXISTS idx_participants_room ON active_participants(room_id);
-    CREATE INDEX IF NOT EXISTS idx_exec_room ON execution_logs(room_id);
-    CREATE INDEX IF NOT EXISTS idx_integrity_room ON integrity_events(room_id, created_at);
-  `);
-
-  dbInstance = db;
-  return db;
+let connection;
+async function connect() {
+  loadEnv();
+  const client = new MongoClient(process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/interview_room", { serverSelectionTimeoutMS: 5000 });
+  try {
+    await client.connect();
+    const db = client.db();
+    const users = db.collection("users");
+    const rooms = db.collection("rooms");
+    await Promise.all([
+      users.createIndex({ id: 1 }, { unique: true }),
+      users.createIndex({ usernameKey: 1 }, { unique: true, sparse: true }),
+      users.createIndex({ credentialEmail: 1 }, { unique: true, sparse: true }),
+      users.createIndex({ google_subject: 1 }, { unique: true, sparse: true }),
+      rooms.createIndex({ id: 1 }, { unique: true }),
+      rooms.createIndex({ interviewer_id: 1, created_at: -1 }),
+      rooms.createIndex({ interviewee_id: 1, created_at: -1 }),
+      rooms.createIndex({ status: 1, expires_at: 1 }),
+      db.collection("active_participants").createIndex({ roomId: 1, participantId: 1 }),
+      db.collection("integrity_events").createIndex({ roomId: 1, createdAt: 1, id: 1 }),
+      db.collection("report_activity").createIndex({ roomId: 1, timestamp: 1 }),
+      db.collection("rate_limits").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+    ]);
+    return db;
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
 }
 
-function createRoom({ id, passwordHash, expiresAt, language = "python" }) {
-  const db = getDb();
-  const now = Date.now();
-  db.prepare(
-    `INSERT INTO rooms (id, password_hash, status, created_at, expires_at, language, code_snapshot)
-     VALUES (?, ?, 'active', ?, ?, ?, '')`,
-  ).run(id, passwordHash, now, expiresAt, language);
+function getDb() {
+  connection ??= connect().catch(error => { connection = undefined; throw error; });
+  return connection;
+}
+
+async function createRoom({ interviewerId, id, passwordHash, expiresAt, language = "python" }) {
+  const db = await getDb();
+  const room = { id, interviewer_id: interviewerId, interviewee_id: null, password_hash: passwordHash,
+    status: "active", created_at: Date.now(), expires_at: expiresAt, ended_at: null,
+    language, code_snapshot: "", yjs_state: null };
+  await db.collection("rooms").insertOne(room);
+  return room;
+}
+
+async function getRoomById(id) {
+  const db = await getDb();
+  const room = await db.collection("rooms").findOne({ id, archived: { $ne: true } });
+  if (room?.status === "active" && room.expires_at <= Date.now()) {
+    room.status = "expired";
+    room.ended_at = room.expires_at;
+  }
+  return room;
+}
+
+function snapshotFields({ codeSnapshot, language, yjsStateBase64 }) {
+  const fields = {};
+  if (codeSnapshot != null) fields.code_snapshot = codeSnapshot;
+  if (language != null) fields.language = language;
+  if (yjsStateBase64 != null) fields.yjs_state = yjsStateBase64;
+  return fields;
+}
+
+async function saveRoomYjsState(id, snapshot) {
+  const db = await getDb();
+  await db.collection("rooms").updateOne({ id, status: "active" }, { $set: snapshotFields(snapshot) });
+}
+
+async function endRoom(id, snapshot = {}) {
+  const db = await getDb();
+  await db.collection("rooms").updateOne({ id, status: "active" }, {
+    $set: { ...snapshotFields(snapshot), status: "ended", ended_at: Date.now() },
+  });
+  await db.collection("active_participants").deleteMany({ roomId: id });
   return getRoomById(id);
 }
 
-function getRoomById(roomId) {
-  const db = getDb();
-  const row = db
-    .prepare(
-      `SELECT id, password_hash, status, created_at, expires_at, ended_at, language, code_snapshot, yjs_state
-       FROM rooms WHERE id = ?`,
-    )
-    .get(roomId);
-
-  if (!row) return null;
-
-  if (row.status === "active" && row.expires_at <= Date.now()) {
-    db.prepare(
-      `UPDATE rooms SET status = 'expired', ended_at = COALESCE(ended_at, ?) WHERE id = ? AND status = 'active'`,
-    ).run(row.expires_at, roomId);
-    row.status = "expired";
-    row.ended_at = row.ended_at || row.expires_at;
-  }
-
-  return row;
+async function getActiveParticipantCount(roomId) {
+  return (await getDb()).collection("active_participants").countDocuments({ roomId });
 }
 
-function saveRoomYjsState(roomId, { yjsStateBase64, codeSnapshot, language }) {
-  const db = getDb();
-  db.prepare(
-    `UPDATE rooms
-     SET yjs_state = COALESCE(?, yjs_state),
-         code_snapshot = COALESCE(?, code_snapshot),
-         language = COALESCE(?, language)
-     WHERE id = ?`,
-  ).run(yjsStateBase64 ?? null, codeSnapshot ?? null, language ?? null, roomId);
+async function registerActiveParticipant({ socketId, roomId, participantId, name }) {
+  await (await getDb()).collection("active_participants").updateOne({ _id: socketId }, {
+    $set: { roomId, participantId, name, joined_at: Date.now() },
+  }, { upsert: true });
 }
 
-function endRoom(roomId, { codeSnapshot, language, yjsStateBase64 } = {}) {
-  const db = getDb();
-  const now = Date.now();
-  db.prepare(
-    `UPDATE rooms
-     SET status = 'ended',
-         ended_at = COALESCE(ended_at, ?),
-         code_snapshot = COALESCE(?, code_snapshot),
-         language = COALESCE(?, language),
-         yjs_state = COALESCE(?, yjs_state)
-     WHERE id = ?`,
-  ).run(
-    now,
-    codeSnapshot ?? null,
-    language ?? null,
-    yjsStateBase64 ?? null,
-    roomId,
-  );
-  db.prepare(`DELETE FROM active_participants WHERE room_id = ?`).run(roomId);
-  return getRoomById(roomId);
+async function unregisterActiveParticipant(socketId) {
+  await (await getDb()).collection("active_participants").deleteOne({ _id: socketId });
 }
 
-function getActiveParticipantCount(roomId) {
-  const db = getDb();
-  const row = db
-    .prepare(`SELECT COUNT(*) AS count FROM active_participants WHERE room_id = ?`)
-    .get(roomId);
-  return Number(row?.count || 0);
+async function clearAllActiveParticipants() {
+  await (await getDb()).collection("active_participants").deleteMany({});
 }
 
-function registerActiveParticipant({ socketId, roomId, participantId, name }) {
-  const db = getDb();
-  db.prepare(
-    `INSERT OR REPLACE INTO active_participants (socket_id, room_id, participant_id, name, joined_at)
-     VALUES (?, ?, ?, ?, ?)`,
-  ).run(socketId, roomId, participantId, name, Date.now());
+async function nextActivityId() {
+  const db = await getDb();
+  const counter = await db.collection("counters").findOneAndUpdate({ _id: "activity" },
+    { $inc: { value: 1 } }, { upsert: true, returnDocument: "after" });
+  return counter.value;
 }
-
-function unregisterActiveParticipant(socketId) {
-  const db = getDb();
-  db.prepare(`DELETE FROM active_participants WHERE socket_id = ?`).run(socketId);
-}
-
-function clearAllActiveParticipants() {
-  const db = getDb();
-  db.prepare(`DELETE FROM active_participants`).run();
-}
-
-function logExecution({
-  roomId,
-  ranBy,
-  language,
-  statusDescription,
-  exitCode,
-  timeSec,
-  memoryKb,
-}) {
-  const db = getDb();
-  db.prepare(
-    `INSERT INTO execution_logs (room_id, ran_by, language, status_description, exit_code, time_sec, memory_kb, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    roomId,
-    ranBy,
-    language,
-    statusDescription,
-    exitCode ?? null,
-    timeSec ?? null,
-    memoryKb ?? null,
-    Date.now(),
-  );
-}
-
 const VALID_INTEGRITY_EVENT_TYPES = new Set([
   "alt_tab",
   "focus_state",
@@ -244,7 +132,7 @@ function sanitizeIntegrityMetadata(raw) {
   return clean;
 }
 
-function logIntegrityEvent({
+async function logIntegrityEvent({
   roomId,
   participantId,
   participantName,
@@ -256,7 +144,7 @@ function logIntegrityEvent({
     throw new Error(`Unsupported integrity event type: ${eventType}`);
   }
 
-  const db = getDb();
+  const db = await getDb();
   const safeMeta = sanitizeIntegrityMetadata(metadata);
   const ts =
     typeof createdAt === "number" && Number.isFinite(createdAt)
@@ -265,84 +153,40 @@ function logIntegrityEvent({
   const safeName = String(participantName || "Guest").trim().slice(0, 60) || "Guest";
   const safeParticipantId = String(participantId || "unknown").slice(0, 80);
 
-  const info = db
-    .prepare(
-      `INSERT INTO integrity_events (room_id, participant_id, participant_name, event_type, metadata, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      roomId,
-      safeParticipantId,
-      safeName,
-      eventType,
-      JSON.stringify(safeMeta),
-      ts,
-    );
-
-  return {
-    id: Number(info.lastInsertRowid),
-    roomId,
-    participantId: safeParticipantId,
-    participantName: safeName,
-    eventType,
-    metadata: safeMeta,
-    createdAt: ts,
-  };
+  const event = { id: await nextActivityId(), roomId, participantId: safeParticipantId,
+    participantName: safeName, eventType, metadata: safeMeta, createdAt: ts };
+  const window = eventType === "alt_tab" || (eventType === "focus_state" && safeMeta.state === "away") ||
+    (eventType === "copy_paste" && safeMeta.action === "paste");
+  await db.collection("integrity_events").insertOne({ ...event, ...(window ? { windowAt: Date.now() } : {}) });
+  return event;
 }
 
-function getIntegrityEvents(roomId) {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT id, room_id, participant_id, participant_name, event_type, metadata, created_at
-       FROM integrity_events
-       WHERE room_id = ?
-       ORDER BY created_at ASC, id ASC`,
-    )
-    .all(roomId);
-
-  return rows.map((row) => {
-    let parsedMeta = {};
-    try {
-      parsedMeta = JSON.parse(row.metadata || "{}");
-    } catch {
-      parsedMeta = {};
-    }
-    return {
-      id: Number(row.id),
-      roomId: row.room_id,
-      participantId: row.participant_id,
-      participantName: row.participant_name,
-      eventType: row.event_type,
-      metadata: sanitizeIntegrityMetadata(parsedMeta),
-      createdAt: Number(row.created_at),
-    };
-  });
+async function getIntegrityEvents(roomId) {
+  return (await getDb()).collection("integrity_events").find({ roomId }, { projection: { _id: 0, windowAt: 0 } })
+    .sort({ createdAt: 1, id: 1 }).toArray();
 }
 
-function hasReportActivityWindow(roomId, participantId, timestamp) {
-  return Boolean(getDb().prepare(
-    `SELECT 1 FROM report_activity
-     WHERE room_id = ? AND participant_id = ? AND kind = 'window'
-       AND created_at BETWEEN ? AND ? LIMIT 1`,
-  ).get(roomId, participantId, timestamp - REVIEW_FOLLOW_UP_MS, timestamp));
+async function hasReportActivityWindow(roomId, participantId, timestamp) {
+  return Boolean(await (await getDb()).collection("integrity_events").findOne({
+    roomId, participantId, windowAt: { $gte: timestamp - REVIEW_FOLLOW_UP_MS, $lte: timestamp },
+  }, { projection: { _id: 1 } }));
 }
 
-function saveReportActivity(roomId, participantId, kind, timestamp, lineRanges) {
-  getDb().prepare(
-    `INSERT INTO report_activity (room_id, participant_id, kind, created_at, line_ranges)
-     VALUES (?, ?, ?, ?, ?)`,
-  ).run(roomId, participantId, kind, timestamp, lineRanges ? JSON.stringify(lineRanges) : null);
+async function saveReportActivity(roomId, participantId, kind, timestamp, lineRanges) {
+  const db = await getDb();
+  await db.collection("report_activity").insertOne({ id: await nextActivityId(), roomId, participantId, kind,
+    timestamp, eventId: null, lineRanges: lineRanges ? JSON.stringify(lineRanges) : null });
 }
 
-function getReportActivity(roomId) {
-  return getDb().prepare(
-    `SELECT id, participant_id AS participantId, kind, created_at AS timestamp,
-       event_id AS eventId, line_ranges AS lineRanges
-     FROM report_activity WHERE room_id = ? ORDER BY created_at, id`,
-  ).all(roomId);
+async function getReportActivity(roomId) {
+  const db = await getDb();
+  const [events, actions] = await Promise.all([
+    db.collection("integrity_events").find({ roomId, windowAt: { $exists: true } }).toArray(),
+    db.collection("report_activity").find({ roomId }).sort({ timestamp: 1, id: 1 }).toArray(),
+  ]);
+  return actions.concat(events.map(e => ({ id: e.windowId ?? e.id, eventId: e.id, participantId: e.participantId,
+    timestamp: e.windowAt, kind: "window", lineRanges: null })));
 }
-
 function createEmptyCounters() {
   return {
     altTabCount: 0,
@@ -355,8 +199,8 @@ function createEmptyCounters() {
   };
 }
 
-function getIntegritySummary(roomId) {
-  const events = getIntegrityEvents(roomId);
+async function getIntegritySummary(roomId) {
+  const events = await getIntegrityEvents(roomId);
   const totals = createEmptyCounters();
   let totalDurationMs = 0;
   const byParticipantMap = new Map();
@@ -425,35 +269,27 @@ function getIntegritySummary(roomId) {
   };
 }
 
-function cleanupExpiredRooms() {
-  const db = getDb();
+async function cleanupExpiredRooms() {
+  const db = await getDb();
+  const rooms = db.collection("rooms");
   const now = Date.now();
-  const retentionMs = getReportRetentionMs();
-
-  const expiredRows = db
-    .prepare(`SELECT id FROM rooms WHERE status = 'active' AND expires_at <= ?`)
-    .all(now);
-
-  if (expiredRows.length > 0) {
-    db.prepare(
-      `UPDATE rooms SET status = 'expired', ended_at = COALESCE(ended_at, expires_at)
-       WHERE status = 'active' AND expires_at <= ?`,
-    ).run(now);
-    for (const row of expiredRows) {
-      db.prepare(`DELETE FROM active_participants WHERE room_id = ?`).run(row.id);
+  const expired = await rooms.find({ status: "active", expires_at: { $lte: now } }, { projection: { id: 1 } }).toArray();
+  const ids = expired.map(r => r.id);
+  if (ids.length) {
+    await rooms.updateMany({ id: { $in: ids }, status: "active" }, [{ $set: { status: "expired", ended_at: "$expires_at" } }]);
+    await db.collection("active_participants").deleteMany({ roomId: { $in: ids } });
+  }
+  const stale = rooms.find({ archived: { $ne: true }, ended_at: { $type: "number", $lte: now - getReportRetentionMs() } }, { projection: { id: 1, interviewer_id: 1 } });
+  for await (const room of stale) {
+    await Promise.all(["integrity_events", "report_activity", "report_participants", "execution_logs", "active_participants"]
+      .map(name => db.collection(name).deleteMany({ roomId: room.id })));
+    if (room.interviewer_id) {
+      await rooms.updateOne({ id: room.id }, { $set: { archived: true }, $unset: { code_snapshot: "", yjs_state: "", password_hash: "" } });
+    } else {
+      await rooms.deleteOne({ id: room.id });
     }
   }
-
-  const purgeCutoff = now - retentionMs;
-  db.prepare(
-    `DELETE FROM rooms WHERE status IN ('ended', 'expired') AND COALESCE(ended_at, expires_at) <= ?`,
-  ).run(purgeCutoff);
-  db.prepare(`DELETE FROM rate_limits WHERE reset_at <= ? AND locked_until <= ?`).run(
-    now,
-    now,
-  );
-
-  return expiredRows.map((row) => row.id);
+  return ids;
 }
 
 module.exports = {
@@ -466,7 +302,6 @@ module.exports = {
   registerActiveParticipant,
   unregisterActiveParticipant,
   clearAllActiveParticipants,
-  logExecution,
   logIntegrityEvent,
   getIntegrityEvents,
   getIntegritySummary,

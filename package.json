@@ -2,7 +2,7 @@
   "name": "interview-room",
   "version": "1.0.0",
   "private": true,
-  "description": "A self-hosted peer-to-peer technical interview platform built with Next.js, Socket.IO, WebRTC, Yjs CRDT, Monaco Editor, SQLite, and Judge0 sandboxed code execution.",
+  "description": "A self-hosted peer-to-peer technical interview platform built with Next.js, Socket.IO, WebRTC, Yjs CRDT, Monaco Editor, MongoDB, and Judge0 sandboxed code execution.",
   "homepage": "https://github.com/unemployedgang/minorproject#readme",
   "bugs": {
     "url": "https://github.com/unemployedgang/minorproject/issues"
@@ -22,6 +22,7 @@
     "dev": "concurrently -k \"next dev\" \"node server/signaling-server.js\"",
     "build": "next build",
     "start": "concurrently -k \"next start\" \"node server/signaling-server.js\"",
+    "migrate:sqlite": "node scripts/migrate-sqlite.js",
     "postinstall": "node scripts/copy-monaco.js"
   },
   "dependencies": {
@@ -36,6 +37,7 @@
     "monaco-editor": "^0.58.0",
     "mongodb": "^6.22.0",
     "next": "^15.5.6",
+    "next-auth": "^4.24.15",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "socket.io": "^4.8.1",

@@ -27,10 +27,10 @@ function firstActionIndex(actions: Action[], start: number) {
   return low;
 }
 
-export function createReportFollowUpReader(roomId: string, endedAt: number) {
+export async function createReportFollowUpReader(roomId: string, endedAt: number) {
   const windows = new Map<number, { id: number; timestamp: number }>();
   const participants = new Map<string, Action[]>();
-  for (const entry of getReportActivity(roomId)) {
+  for (const entry of await getReportActivity(roomId)) {
     if (entry.kind === "window") {
       if (entry.eventId !== null) windows.set(entry.eventId, { id: entry.id, timestamp: entry.timestamp });
       continue;
